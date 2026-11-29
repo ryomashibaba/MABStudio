@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-from datetime import datetime, timezone
 from pathlib import Path
 import re
 import subprocess
@@ -40,28 +38,8 @@ def _digest(path: Path) -> str:
     return h.hexdigest()
 
 
-def _reject_ci_graphics_dlls(root: Path) -> None:
-    """Fail closed if CI's software OpenGL driver was bundled for user PCs.
-
-    A GitHub runner uses temporary Mesa OSMesa for headless pixel verification.
-    That driver must never override the user's native GPU OpenGL driver.
-    """
-    internal = root / '_internal'
-    if not internal.is_dir():
-        raise StudioError('配布版の同梱データがありません')
-    names = ('libgallium', 'osmesa', 'libglapi', 'opengl32',
-             'libegl', 'libglesv2', 'mesa', 'gallium')
-    for item in internal.rglob('*'):
-        if item.is_file() and item.suffix.casefold() == '.dll':
-            base = item.stem.casefold()
-            if base.startswith(names):
-                raise StudioError('配布版に検証専用の描画DLLが混入しています: '
-                                  + item.name[:100])
-
-
 def _runtime_files(root: Path) -> list[str]:
     """Inventory a bounded, deterministic set of essential shipped assets."""
-    _reject_ci_graphics_dlls(root)
     keys = set(BASE_FILES)
     runtime = root / RUNTIME_FOLDER
     if not runtime.is_dir() or runtime.is_symlink():
@@ -135,19 +113,11 @@ def build_manifest(root: Path, *, exercise: bool = True) -> dict:
         run(['--input-type=module', '-e',
              'import("socket-be").then(m=>{if(typeof m.Server!=="function" || !m.ServerEvent)process.exit(4)}).catch(e=>{console.error(e);process.exit(5)})'],
              cwd=str(root / RUNTIME_FOLDER))
-    release_sha = os.environ.get('GITHUB_SHA', '')
-    release_identity = {}
-    if re.fullmatch(r'[a-f0-9]{40}', release_sha):
-        release_identity = {
-            'studioGitSha': release_sha,
-            'builtAtUtc': datetime.now(timezone.utc).isoformat(),
-        }
     return {
         'schema': SCHEMA,
         'nodeVersionAtBuild': version,
         'socketBeVersion': '2.8.0',
         'assets': {name: _digest(root / name) for name in names},
-        **release_identity,
         'meaning': 'Critical runtime file integrity only; not Windows execution, model, world or licensing certification',
     }
 

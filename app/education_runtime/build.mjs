@@ -13,6 +13,9 @@ import {pathToFileURL} from 'node:url';
 export const PORT=8001;
 export const BUILD_TOKEN='!mab-build';
 export const SCHEMA='mab-studio-education-placement-v1';
+// Studio currently has no verified source for formal ART adoption. Keep every
+// world-write route closed until an external, trusted approval source exists.
+const FORMAL_ART_ADOPTION_VERIFIED=false;
 export const MATERIALS=Object.freeze([
   'minecraft:stone','minecraft:white_concrete','minecraft:iron_block',
   'minecraft:glass','minecraft:oak_planks','minecraft:glowstone',
@@ -20,11 +23,13 @@ export const MATERIALS=Object.freeze([
 ]);
 const LAYERS=Object.freeze(['B143_STONE','B143_CONCRETE','B143_METAL',
   'B143_GLASS','B143_WOOD','B143_GLOW','B143_ACCENT']);
-const AIR='minecraft:air';
 const MAX_VOXELS=160000;
 const MAX_FILL=32768;
 const MAX_COMMANDS=MAX_VOXELS;
 const fail=(reason)=>{throw new Error('EDUCATION_BUILD_'+reason);};
+function requireFormalArtAdoption(){
+  if(!FORMAL_ART_ADOPTION_VERIFIED)fail('FORMAL_ART_ADOPTION_REQUIRED');
+}
 const integer=(n)=>Number.isSafeInteger(n);
 const hex64=(s)=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 
@@ -56,9 +61,10 @@ export function validatePayload(p) {
 }
 
 /** Greedily merge X runs, adjacent Z rows, then identical Y rectangles. */
-function compileCells(p,cells) {
+export function plan(p) {
+  validatePayload(p);
   const rows=new Map();
-  for(const [x,y,z,m] of cells){
+  for(const [x,y,z,m] of p.primitives){
     const k=`${y}|${z}`;
     if(!rows.has(k))rows.set(k,[]);
     rows.get(k).push([x,m]);
@@ -104,7 +110,7 @@ function compileCells(p,cells) {
       const n=area*(y2-y+1);
       const a=[origin.x+s.x1,origin.y+y,origin.z+s.z1];
       const b=[origin.x+s.x2,origin.y+y2,origin.z+s.z2];
-      const block=s.m===MATERIALS.length ? AIR : MATERIALS[s.m];
+      const block=MATERIALS[s.m];
       const command=n===1 ? `setblock ${a.join(' ')} ${block}` :
         `fill ${a.join(' ')} ${b.join(' ')} ${block}`;
       commands.push({command,blocks:n});
@@ -112,100 +118,17 @@ function compileCells(p,cells) {
       if(commands.length>MAX_COMMANDS)fail('COMMAND_BUDGET');
     }
   }
-  if(blocks!==cells.length)fail('CELL_ACCOUNTING');
+  if(blocks!==p.voxels)fail('CELL_ACCOUNTING');
   return {commands,blocks,origin,sourceSha256:p.sourceSha256,
     geometrySha256:p.geometrySha256};
 }
 
-/** Full first build still uses only the verified B143 primitives. */
-export function plan(p) {
-  validatePayload(p);
-  return compileCells(p,p.primitives);
-}
-
-/** Re-place only the changes for this project's known site.
- * On a partially failed build, overwrite every potentially touched voxel.
- */
-export function planRevision(p,previous=null,uncertain=new Set()) {
-  validatePayload(p);
-  if(previous) {
-    validatePayload(previous);
-    if(['x','y','z'].some(axis=>p.origin[axis]!==previous.origin[axis]))
-      fail('REVISION_ORIGIN');
-  }
-  if(!(uncertain instanceof Set))fail('UNCERTAIN_CELLS');
-  const old=new Map((previous?.primitives??[]).map(c=>[c.slice(0,3).join(','),c]));
-  const next=new Map(p.primitives.map(c=>[c.slice(0,3).join(','),c]));
-  const edits=[];
-  let added=0,replaced=0,removed=0;
-  for(const [key,c] of next){
-    const before=old.get(key);
-    if(uncertain.has(key) || !before || before[3]!==c[3]) {
-      edits.push(c);
-      if(!before)added++;
-      else if(before[3]!==c[3])replaced++;
-    }
-  }
-  for(const key of new Set([...old.keys(),...uncertain])){
-    if(next.has(key))continue;
-    const xyz=key.split(',').map(Number);
-    if(xyz.length!==3||xyz.some(n=>!integer(n)))fail('UNCERTAIN_CELL_KEY');
-    edits.push([xyz[0],xyz[1],xyz[2],MATERIALS.length,Math.floor(xyz[1]/5)]);
-    removed++;
-  }
-  const compiled=compileCells(p,edits);
-  return {...compiled,changes:{added,replaced,removed},isRevision:true};
-}
 function report(type,body={}){process.stdout.write(JSON.stringify({type,...body})+'\n');}
 function exitSoon(code){setTimeout(()=>process.exit(code),75).unref();}
 function readPayload(file){
   if(typeof file!=='string' || !file || !fs.statSync(file).isFile() ||
       fs.statSync(file).size>9*1024*1024)fail('PAYLOAD_FILE');
   return JSON.parse(fs.readFileSync(file,'utf8'));
-}
-
-/** A few read-only block probes bind a saved site to the currently connected
- * world, without assuming that the SocketBE connection ID survives a restart.
- */
-export function resumeSamples(previous,target=previous,uncertain=new Set()) {
-  validatePayload(previous);
-  validatePayload(target);
-  if(!(uncertain instanceof Set))fail('RESUME_UNCERTAIN');
-  const targetMaterials=new Map(target.primitives.map(c=>[c.slice(0,3).join(','),c[3]]));
-  // A partially completed revision may already have changed its edited cells.
-  // Check only anchors whose material is unchanged in BOTH designs.
-  const cells=previous.primitives.filter(c=>{
-    const key=c.slice(0,3).join(',');
-    return !uncertain.has(key) && targetMaterials.get(key)===c[3];
-  });
-  if(!cells.length)fail('RESUME_SITE_NO_STABLE_ANCHOR');
-  const indices=[0,Math.floor((cells.length-1)/4),Math.floor((cells.length-1)/2),
-    Math.floor(3*(cells.length-1)/4),cells.length-1];
-  return [...new Set(indices)].map(i=>cells[i]);
-}
-export async function verifyResumeSite(world,previous,target=previous,uncertain=new Set()) {
-  for(const [x,y,z,m] of resumeSamples(previous,target,uncertain)){
-    const o=previous.origin;
-    const command=`testforblock ${o.x+x} ${o.y+y} ${o.z+z} ${MATERIALS[m]}`;
-    let response;
-    try {response=await world.runCommand(command,{timeout:8000,noResponse:false});}
-    catch {fail('RESUME_SITE_READBACK_FAILED');}
-    if(!response || !integer(response.statusCode) ||
-        response.statusCode<0 || response.successCount!==1)
-      fail('RESUME_SITE_NOT_MATCHED');
-  }
-}
-function uncertainKeys(input) {
-  if(!Array.isArray(input) || input.length>MAX_VOXELS*2)fail('RESUME_UNCERTAIN');
-  const result=new Set();
-  for(const key of input) {
-    if(typeof key!=='string'||!/^(?:0|[1-9][0-9]*),(?:0|[1-9][0-9]*),(?:0|[1-9][0-9]*)$/.test(key))
-      fail('RESUME_UNCERTAIN');
-    const [x,y,z]=key.split(',').map(Number);
-    if(x>=128||y>=96||z>=128)fail('RESUME_UNCERTAIN');
-    result.add(key);
-  }
-  return result;
 }
 export function commandSucceeded(result){
   // SocketBE CommandResult supplies statusCode, not a guaranteed successCount.
@@ -214,6 +137,7 @@ export function commandSucceeded(result){
     Number.isInteger(result.statusCode) && result.statusCode>=0;
 }
 export async function perform(world,compiled,onProgress=()=>{}){
+  requireFormalArtAdoption();
   if(!world || typeof world.runCommand!=='function')fail('WORLD');
   let completed=0,confirmedBlocks=0;
   for(const entry of compiled.commands){
@@ -234,6 +158,7 @@ export async function perform(world,compiled,onProgress=()=>{}){
   return {completed,commands:compiled.commands.length,confirmedBlocks};
 }
 async function listen(payload){
+  requireFormalArtAdoption();
   const compiled=plan(payload); // parse, validate, and build all commands before opening the port
   const {Server,ServerEvent}=await import('socket-be');
   const server=new Server({port:PORT,webSocketOptions:{host:'127.0.0.1',maxPayload:65536}});
@@ -270,11 +195,11 @@ async function listen(payload){
  * Subsequent Studio button clicks use stdin, never an in-game chat token.
  */
 async function serve(){
+  requireFormalArtAdoption();
   const {Server,ServerEvent}=await import('socket-be');
   const {createInterface}=await import('node:readline');
   const server=new Server({port:PORT,webSocketOptions:{host:'127.0.0.1',maxPayload:65536}});
   let busy=false;
-  const deployments=new Map(); // projectId -> site in the live world
   server.on(ServerEvent.Open,()=>report('listening',{port:PORT,
     connectCommand:`/wsserver 127.0.0.1:${PORT}`}));
   const reader=createInterface({input:process.stdin,crlfDelay:Infinity});
@@ -282,14 +207,10 @@ async function serve(){
     if(line.length>9*1024*1024){report('error',{message:'PAYLOAD_TOO_LARGE'});return;}
     if(busy){report('error',{message:'BUILD_ALREADY_RUNNING'});return;}
     busy=true;
-    let compiled,payload,projectId,prior,world;
+    let compiled;
     try {
       const request=JSON.parse(line);
       if(request?.action!=='build')fail('UNKNOWN_ACTION');
-      projectId=request.projectId;
-      if(projectId!==undefined &&
-          (typeof projectId!=='string'||!/^[a-f0-9]{32}$/.test(projectId)))
-        fail('PROJECT_ID');
       const worlds=server.getWorlds();
       if(worlds.length!==1){
         report('error',{message:worlds.length===0 ?
@@ -297,55 +218,20 @@ async function serve(){
           'MULTIPLE_WORLDS_CONNECTED',completed:0,confirmedBlocks:0});
         return;
       }
-      world=worlds[0];
-      prior=projectId ? deployments.get(projectId) : null;
-      if(prior && prior.world!==world)prior=null;
-      payload=request.payload;
-      const resume=(!prior && projectId && request.resume &&
-        typeof request.resume==='object') ? request.resume : null;
-      const old=resume?.previous ? validatePayload(resume.previous) : null;
+      let payload=request.payload;
       if(payload?.placementMode==='player'){
-        let origin;
-        if(prior)origin=prior.origin;
-        else if(old)origin=old.origin;
-        else {
-          const player=await world.getLocalPlayer();
-          const position=await player.getLocation();
-          if(!position || !['x','y','z'].every(a=>Number.isFinite(position[a])))
-            fail('PLAYER_POSITION_UNAVAILABLE');
-          origin={x:Math.floor(position.x)+8,y:Math.floor(position.y)-1,
-            z:Math.floor(position.z)+8};
-        }
-        payload={...payload,origin};
+        const player=await worlds[0].getLocalPlayer();
+        const position=await player.getLocation();
+        if(!position || !['x','y','z'].every(a=>Number.isFinite(position[a])))fail('PLAYER_POSITION_UNAVAILABLE');
+        payload={...payload,origin:{x:Math.floor(position.x)+8,
+          y:Math.floor(position.y)-1,z:Math.floor(position.z)+8}};
       }
-      validatePayload(payload);
-      if(prior && ['x','y','z'].some(axis=>prior.origin[axis]!==payload.origin[axis]))
-        prior=null;
-      if(!prior && old && ['x','y','z'].every(axis=>old.origin[axis]===payload.origin[axis])){
-        // Zero writes when the saved site cannot be matched by read-only probes.
-        const uncertain=uncertainKeys(resume.uncertain??[]);
-        await verifyResumeSite(world,old,payload,uncertain);
-        prior={world,origin:old.origin,payload:old,uncertain};
-      }
-      compiled=prior ? planRevision(payload,prior.payload,prior.uncertain) : plan(payload);
-      report('started',{commands:compiled.commands.length,blocks:compiled.blocks,
-        origin:compiled.origin});
-      const result=await perform(world,compiled,p=>report('progress',p));
-      if(projectId)deployments.set(projectId,{
-        world,origin:payload.origin,payload,uncertain:new Set()});
+      compiled=plan(payload);
+      report('started',{commands:compiled.commands.length,blocks:compiled.blocks,origin:compiled.origin});
+      const result=await perform(worlds[0],compiled,p=>report('progress',p));
       report('result',{...result,sourceSha256:compiled.sourceSha256,
-        geometrySha256:compiled.geometrySha256,origin:compiled.origin,
-        plannedBlocks:compiled.blocks,targetCells:payload.voxels,
-        changes:compiled.changes??{added:payload.voxels,replaced:0,removed:0},
-        readbackVerified:false});
+        geometrySha256:compiled.geometrySha256,origin:compiled.origin,readbackVerified:false});
     }catch(error){
-      // Transport errors can happen after the world was partially modified.
-      if(projectId && payload && world && compiled && compiled.commands.length){
-        const record=prior??{world,origin:payload.origin,payload:null,uncertain:new Set()};
-        for(const c of payload.primitives)
-          record.uncertain.add(c.slice(0,3).join(','));
-        deployments.set(projectId,record);
-      }
       report('error',{message:String(error?.message??'error').slice(0,240),
         completed:error?.completed??0,confirmedBlocks:error?.confirmedBlocks??0,
         partialWorldMayRemain:true});
@@ -359,51 +245,10 @@ async function selfTest(){
     origin:{x:100,y:63,z:-10},layerNames:[...LAYERS],voxels:5,
     primitives:[[0,0,0,0,0],[1,0,0,0,0],[0,0,1,0,0],[1,0,1,0,0],[3,1,0,4,0]]};
   const compiled=plan(payload);
-  const calls=[];
-  const actual=await perform({runCommand:async command=>{
-    calls.push(command);return {statusCode:0};
-  }},compiled);
-  if(compiled.blocks!==5||compiled.commands.length!==2||actual.confirmedBlocks!==5||
-      calls[0]!=='fill 100 63 -10 101 63 -9 minecraft:stone'||
-      calls[1]!=='setblock 103 64 -10 minecraft:oak_planks')fail('SELF_TEST');
-  const revised={...payload,geometrySha256:'b'.repeat(64),
-    primitives:payload.primitives.filter(c=>!(c[0]===1&&c[2]===1)&&c[0]!==3)
-      .concat([[3,1,0,2,0],[4,1,0,3,0]]),voxels:5};
-  const delta=planRevision(revised,payload);
-  if(delta.blocks!==3||delta.changes.removed!==1||
-      delta.changes.replaced!==1||delta.changes.added!==1||
-      !delta.commands.some(c=>c.command.includes('minecraft:air'))||
-      !delta.commands.some(c=>c.command.includes('minecraft:iron_block')))
-    fail('REVISION_SELF_TEST');
-  const recovered=planRevision(revised,payload,new Set(['7,1,0']));
-  if(recovered.blocks!==4||!recovered.commands.some(c=>c.command.includes('minecraft:air')))
-    fail('PARTIAL_REPAIR_SELF_TEST');
-  let probes=0;
-  await verifyResumeSite({runCommand:async command=>{
-    if(!command.startsWith('testforblock '))fail('RESUME_PROBE_NOT_READONLY');
-    probes++;
-    return {statusCode:0,successCount:1};
-  }},payload);
-  if(probes!==5)fail('RESUME_PROBE_COUNT');
-  let rejected=false;
-  try {await verifyResumeSite({runCommand:async()=>({statusCode:0,successCount:0})},payload);}
-  catch(e){rejected=String(e.message).includes('RESUME_SITE_NOT_MATCHED');}
-  if(!rejected)fail('RESUME_PROBE_UNMATCHED_ACCEPTED');
-  // A previously interrupted revision may have changed one of the old anchors.
-  // Ignore it on resume instead of incorrectly rejecting the still-valid site.
-  const uncertain=new Set(['0,0,0']);
-  const remaining=resumeSamples(payload,payload,uncertain);
-  if(remaining.length!==4 || remaining.some(c=>c[0]===0&&c[2]===0))
-    fail('RESUME_UNCERTAIN_ANCHOR_USED');
-  let recoveryProbes=0;
-  await verifyResumeSite({runCommand:async cmd=>{
-    if(cmd.includes('100 63 -10'))fail('RECHECKED_DIRTY_ANCHOR');
-    recoveryProbes++;
-    return {statusCode:0,successCount:1};
-  }},payload,payload,uncertain);
-  if(recoveryProbes!==4)fail('RESUME_CLEAN_ANCHORS');
-  report('test',{result:'PASS',commands:2,blocks:5,worldConnections:0,
-    revisionTest:'PASS',partialRepairTest:'PASS'});
+  if(compiled.blocks!==5||compiled.commands.length!==2||FORMAL_ART_ADOPTION_VERIFIED)
+    fail('SELF_TEST');
+  report('test',{result:'PASS',commands:2,blocks:5,worldWrites:0,
+    formalArtAdoptionVerified:FORMAL_ART_ADOPTION_VERIFIED});
 }
 const main=process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href;
 if(main){

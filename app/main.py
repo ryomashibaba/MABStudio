@@ -4,6 +4,7 @@ import copy
 import json
 import os
 import gc
+import uuid
 from pathlib import Path
 from datetime import datetime, timezone
 import queue
@@ -14,21 +15,33 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from app.core import (
-    BASELINE_SHA, DEFAULT_BRANCH, EngineManager, StudioError, ModelCancelled,
-    ask_llm, branch_sha, compatibility_check, llm_models, unload_local_model, verify_loaded_model, run_bridge, atomic_json, expand_generated_canvas_bounds
+    BASELINE_SHA, V11_ENGINE_SHA, PROJECT_ENGINE_SHAS, DEFAULT_BRANCH, EngineManager, StudioError, ModelCancelled,
+    ask_llm, branch_sha, compatibility_check, llm_models, unload_local_model, verify_loaded_model, run_bridge, atomic_json, expand_generated_canvas_bounds, node_binary
 )
 from app.preview import VoxelPreview
 from app.native_viewer import NativeViewerError, NativeVoxelPreview, native_dependencies_available
 from app.windows_dpi import enable_windows_dpi_awareness
 from app.preferences import read_local_choice, save_local_choice
-from app.project_io import export_verified_source
+from app.project_io import (export_verified_source, save_unapproved_draft,
+                            read_unapproved_draft)
 from app.v11_source_import import read_external_b143_source
-from app.v11_watch import newest_v11_ready_source, sync_v11_github_ready_source
+from app.v11_watch import (newest_v11_ready_source, newest_v11_ready_run,
+                           sync_v11_github_ready_source)
+from app.v11_versions import V11Versions, latest_v11_commit
+from app.v11_run_import import read_run as read_v11_run
+from app.v11_studio_generation import (MODEL as V11_STUDIO_MODEL,
+                                       V11GenerationError,
+                                       run_new_generation as run_v11_studio_generation)
+from app.v11_review import read_review as read_v11_review
 from app.diagnostics import check_local_setup, readiness_text
 from app.education import import_b134_readback, parse_probe_coordinates, run_education_readonly
-from app.education_build import build_payload, run_education_build, EducationBuildSession
+from app.education_build import (build_payload, run_education_build,
+                                 EducationBuildSession, FORMAL_ART_ADOPTION_VERIFIED,
+                                 ART_ADOPTION_HOLD)
 from app.examples import example_library
-from app.revisions import RevisionStore, compare_scenes, diff_preview_scene, describe_design_changes
+from app.revisions import (RevisionStore, compare_scenes, diff_preview_scene,
+                           describe_design_changes, normalize_edit_scope,
+                           assert_changes_within_scope)
 from app.terrain import inspect_mcworld, read_mcworld_terrain, create_overlay_scene
 
 
@@ -43,6 +56,10 @@ class Studio(tk.Tk):
         self.minsize(1020, 840)
         self.configure(bg='#e9eef5')
         self.manager = EngineManager()
+        self.v11_versions = V11Versions(self.manager.root / 'v11-versions')
+        self._v11_latest_candidate = None
+        self._v11_run_ready = None
+        self._v11_seen_run_sha = ''
         self.pending_sha = None
         self.pending_events = queue.Queue()
         self.busy = False
@@ -54,6 +71,7 @@ class Studio(tk.Tk):
         # Includes both revisions and newly generated designs. B143 PASS is
         # not approval: the user must see the 3D building before committing.
         self.pending_revision = None  # in-memory DRAFT; NEVER a committed history state
+        self.edit_scope = None  # visual voxel cube selected in the native preview
         # SOURCE-rejected AI output is held only in memory for explicit one-shot
         # repair. Never save or preview it as an approved B143 model.
         self.failed_generation = None
@@ -66,6 +84,7 @@ class Studio(tk.Tk):
         self._education_session = EducationBuildSession()
         self._active_cancel_event = None
         self._closed = False
+        self._startup_draft_offer_shown = False
         self._section_after = None
         self.terrain = None
         self.terrain_archive = None
@@ -79,11 +98,14 @@ class Studio(tk.Tk):
         self.place_xyz = tk.StringVar(value='0 64 0')
         self.use_player_position = tk.BooleanVar(value=True)
         self.fast_revision_mode = tk.BooleanVar(value=True)
+        self.edit_scope_radius = tk.StringVar(value='2')
         provider_saved, model_saved = read_local_choice(self.manager.root)
         self.llm_provider = tk.StringVar(value=provider_saved)
         self.model = tk.StringVar(value=model_saved)
         self.branch = tk.StringVar(value=self.manager.state.get('tracked_branch', DEFAULT_BRANCH))
         self._make_ui()
+        from app.studio_ui_refresh import apply_studio_ui_refresh
+        apply_studio_ui_refresh(self)
         # The window manager must not silently discard an expensive, unsaved
         # local-model draft. Plain approved-project exits stay one click.
         self.protocol('WM_DELETE_WINDOW', self.request_close)
@@ -116,12 +138,16 @@ class Studio(tk.Tk):
                                 parent=self)
             return
         has_draft = self.pending_revision is not None
+        has_unsaved_draft = bool(has_draft and self.pending_revision.get('savedDraftSourceSha')
+                                  != (self.pending_revision.get('scene') or {}).get('sourceSha256'))
         has_failed = self.failed_generation is not None
         has_ai_request = self.busy and self._active_cancel_event is not None
         if has_draft or has_failed or has_ai_request:
             notes = []
             if has_draft:
-                notes.append('未承認の建築案は終了すると失われます。')
+                notes.append('未承認の建築案の画面は閉じます。'
+                             + ('未保存の案は終了すると失われます。' if has_unsaved_draft
+                                else '保存済み案は次回の起動時に再開できます。'))
             if has_failed:
                 notes.append('検証不合格のAI案も終了すると失われます。')
             if has_ai_request:
@@ -152,11 +178,31 @@ class Studio(tk.Tk):
                 except tk.TclError:pass
         # Free Tk Variable wrappers on the GUI thread rather than allowing
         # Python's GC to finalize them later from a local-AI worker thread.
+        variable_refs=[]
         for attr,value in tuple(self.__dict__.items()):
             if isinstance(value,tk.Variable):
+                variable_refs.append(value)
                 setattr(self,attr,None)
-        gc.collect()
+        # Native VTK/ImageTk can remove a Tcl callback while its Tk widget
+        # still retains the callback name. Filter only stale command names so
+        # Tk teardown cannot fail by deleting them a second time.
+        try:
+            live_commands=set(self.tk.splitlist(self.tk.call('info','commands')))
+            widgets=[self]
+            while widgets:
+                widget=widgets.pop()
+                widgets.extend(widget.winfo_children())
+                commands=getattr(widget,'_tclCommands',None)
+                if commands is not None:
+                    widget._tclCommands=[name for name in commands if name in live_commands]
+        except tk.TclError:
+            pass
         super().destroy()
+        # Keep Tcl Variable trace commands alive until Tk has removed each
+        # widget's registered commands; releasing them first double-deletes
+        # trace commands on shutdown in the native preview path.
+        variable_refs.clear()
+        gc.collect()
 
     def _inherit_preview_state(self, viewer):
         """Copy only the display state, never SOURCE/history/construction data."""
@@ -171,6 +217,8 @@ class Studio(tk.Tk):
                                getattr(self.preview, 'section_side', 'low'))
         else:
             viewer.set_cut_level(self.preview.cut_level)
+        if isinstance(viewer, NativeVoxelPreview):
+            viewer.set_edit_scope(self.edit_scope)
         viewer.draw()
 
     def open_large_preview(self):
@@ -277,6 +325,9 @@ class Studio(tk.Tk):
             new_view.on_scene_changed = None
             new_view.set_detail(self.detail_mode.get())
             new_view.show(old.scene)
+            if isinstance(new_view, NativeVoxelPreview) and hasattr(new_view, 'set_edit_scope'):
+                new_view.on_cell_picked = self._on_edit_cell_picked
+                new_view.set_edit_scope(self.edit_scope)
             new_view.angle, new_view.elevation = old.angle, old.elevation
             new_view.zoom = old.zoom
             new_view.pan_x, new_view.pan_y = old.pan_x, old.pan_y
@@ -314,10 +365,94 @@ class Studio(tk.Tk):
         self.status.set('3D表示をアプリ内で切替えました（SOURCE・ワールド未変更）')
 
     def _preview_updated(self):
+        if isinstance(self.preview, NativeVoxelPreview):
+            self.preview.on_cell_picked = self._on_edit_cell_picked
+            self.preview.set_edit_scope(self.edit_scope)
         self._sync_large_preview()
         if hasattr(self, 'gpu_view_btn'):
             self.gpu_view_btn.configure(state='normal' if self.preview.scene and not self.busy else 'disabled',
                                         text='軽量3Dに切替' if isinstance(self.preview, NativeVoxelPreview) else '高精細3D（アプリ内）')
+
+    def toggle_edit_scope_pick(self):
+        if self.busy or not self.preview.scene:
+            return
+        if not isinstance(self.preview, NativeVoxelPreview):
+            if not native_dependencies_available():
+                messagebox.showinfo('3D選択の準備',
+                    '修正対象の選択にはネイティブ3Dが必要です。'
+                    ' RUN_STUDIO_NATIVE.bat で起動してください。', parent=self)
+                return
+            self.open_gpu_preview()
+        if not isinstance(self.preview, NativeVoxelPreview):
+            return
+        enabled = not self.preview.edit_pick_mode
+        if self.view_mode.get() == '変更差分' or self.view_mode.get() == '地形＋建築':
+            self.view_mode.set('修正案（未承認）' if self.pending_revision else '建築のみ')
+            self._refresh_view(preserve_camera=True)
+        self.preview.set_edit_pick_mode(enabled)
+        self.edit_scope_btn.configure(text='3Dで対象をクリック…' if enabled else '3Dで修正範囲を選ぶ')
+        self.status.set('修正したいセルをクリックしてください。ドラッグは視点操作です。' if enabled else
+                        '修正対象の選択を終了しました。')
+
+    def _on_edit_cell_picked(self, cell):
+        radius = self._read_edit_scope_radius()
+        center = [int(value) for value in cell]
+        self.edit_scope = {'selected': center, 'radius': radius,
+                           'min': [value-radius for value in center],
+                           'max': [value+radius for value in center]}
+        self.edit_scope = normalize_edit_scope(self.edit_scope)
+        if self.pending_revision is not None:
+            self.pending_revision['editScope'] = copy.deepcopy(self.edit_scope)
+        if isinstance(self.preview, NativeVoxelPreview):
+            self.preview.set_edit_pick_mode(False)
+            self.preview.set_edit_scope(self.edit_scope)
+        self.edit_scope_btn.configure(text='3Dで修正範囲を選ぶ')
+        self._update_edit_scope_label()
+        low, high = self.edit_scope['min'], self.edit_scope['max']
+        self.status.set(f'選択セル {tuple(center)} 周囲{radius}ブロックを修正対象に設定。'
+                        f'範囲 X{low[0]}–{high[0]} Y{low[1]}–{high[1]} Z{low[2]}–{high[2]}。'
+                        'この箱の外のSOURCEセル変更は自動でHOLDします。')
+
+    def _read_edit_scope_radius(self):
+        try:
+            value = int(self.edit_scope_radius.get())
+        except (ValueError, tk.TclError):
+            value = 2
+        value = max(0, min(8, value))
+        self.edit_scope_radius.set(str(value))
+        return value
+
+    def _update_edit_scope_radius(self):
+        radius = self._read_edit_scope_radius()
+        if self.edit_scope is not None:
+            center = self.edit_scope['selected']
+            self.edit_scope = normalize_edit_scope({
+                'selected': center, 'radius': radius,
+                'min': [v-radius for v in center], 'max': [v+radius for v in center]})
+            if self.pending_revision is not None:
+                self.pending_revision['editScope'] = copy.deepcopy(self.edit_scope)
+            if isinstance(self.preview, NativeVoxelPreview):
+                self.preview.set_edit_scope(self.edit_scope)
+            self._update_edit_scope_label()
+
+    def _update_edit_scope_label(self):
+        if self.edit_scope is None:
+            self.edit_scope_label.configure(text='対象未選択')
+            self.clear_edit_scope_btn.configure(state='disabled')
+        else:
+            x, y, z = self.edit_scope['selected']
+            self.edit_scope_label.configure(text=f'セル {x}, {y}, {z} ±{self.edit_scope["radius"]}')
+            self.clear_edit_scope_btn.configure(state='normal')
+
+    def clear_edit_scope(self):
+        self.edit_scope = None
+        if self.pending_revision is not None:
+            self.pending_revision['editScope'] = None
+        if isinstance(self.preview, NativeVoxelPreview):
+            self.preview.set_edit_pick_mode(False)
+            self.preview.set_edit_scope(None)
+        self.edit_scope_btn.configure(text='3Dで修正範囲を選ぶ')
+        self._update_edit_scope_label()
 
     def _make_ui(self):
         """Creation-first desktop layout. Technical controls live in a separate window."""
@@ -364,22 +499,32 @@ class Studio(tk.Tk):
         title = ttk.Frame(header, style='App.TFrame')
         title.pack(side='left', fill='x', expand=True)
         ttk.Label(title, text='MAB Studio', style='PageTitle.TLabel').pack(anchor='w')
-        tk.Label(title, text='日本語で設計する  ·  ローカルAI  ·  Minecraft Education',
-                 font=('Yu Gothic UI', 10), fg=c['muted'], bg=c['bg']).pack(anchor='w')
+        tk.Label(title, text='ローカルAI設計 · SOURCEを確認してから保存',
+                 font=('Yu Gothic UI', 9), fg=c['muted'], bg=c['bg']).pack(anchor='w')
         ttk.Button(header, text='保存した建築', command=self.browse_saved_designs,
                    style='Quiet.TButton').pack(side='right', padx=(7, 0))
         ttk.Button(header, text='詳細設定・接続診断', command=self._open_advanced,
                    style='Quiet.TButton').pack(side='right')
-        body = ttk.Frame(root, style='App.TFrame')
+        # Resizable workspace: the preview owns most of the width while the
+        # assistant remains a compact, user-adjustable right dock.
+        body = tk.PanedWindow(root, orient='horizontal', bg='#e2e7ed',
+                              borderwidth=0, sashwidth=7, sashrelief='flat',
+                              showhandle=False, opaqueresize=True)
         body.pack(fill='both', expand=True)
-        body.columnconfigure(0, minsize=320, weight=0)
-        body.columnconfigure(1, weight=1)
-        body.rowconfigure(0, weight=1)
-        left = ttk.Frame(body, style='Panel.TFrame', padding=(18, 11, 18, 10), width=345)
-        right = ttk.Frame(body, style='Panel.TFrame', padding=(14, 14, 14, 13))
-        left.grid(row=0, column=0, sticky='nsew', padx=(0, 13))
+        right = ttk.Frame(body, style='Panel.TFrame', padding=(12, 10, 10, 9))
+        left = ttk.Frame(body, style='Panel.TFrame', padding=(12, 10, 12, 9), width=360)
         left.pack_propagate(False)
-        right.grid(row=0, column=1, sticky='nsew')
+        body.add(right, minsize=520, stretch='always')
+        body.add(left, minsize=330, stretch='never')
+        self._workspace_panes = body
+        body.bind('<Configure>', lambda _e: self.after_idle(
+            lambda: body.sash_place(0, max(500, min(int(body.winfo_width() * .65),
+                                                        body.winfo_width() - 340)), 0))
+                  if not getattr(self, '_workspace_sash_initialized', False) else None,
+                  add='+')
+        body.after(80, lambda: (body.sash_place(
+            0, max(500, min(int(body.winfo_width() * .65), body.winfo_width() - 340)), 0),
+            setattr(self, '_workspace_sash_initialized', True)))
         left.columnconfigure(0, weight=1)
 
         # Packing the action bar FIRST reserves space at the bottom of the
@@ -390,15 +535,16 @@ class Studio(tk.Tk):
         self._creation_actions = ttk.Frame(left, style='Panel.TFrame')
         self._creation_actions.pack(side='bottom', fill='x')
 
-        ttk.Label(left, text='AIモデル', style='Section.TLabel').pack(anchor='w')
-        ttk.Label(left, text='モデルは事前ロードが必要（自動起動しません）',
-                  style='Muted.TLabel').pack(anchor='w', pady=(2, 9))
-        self.provider_box = ttk.Combobox(left, textvariable=self.llm_provider,
+        self._model_controls = ttk.Frame(left, style='Panel.TFrame')
+        ttk.Label(self._model_controls, text='AIモデル', style='Section.TLabel').pack(anchor='w')
+        ttk.Label(self._model_controls, text='使用するモデルを選択',
+                  style='Muted.TLabel').pack(anchor='w', pady=(2, 6))
+        self.provider_box = ttk.Combobox(self._model_controls, textvariable=self.llm_provider,
                               values=('Ollama', 'LM Studio'), state='readonly')
         self.provider_box.pack(fill='x')
         self.provider_box.bind('<<ComboboxSelected>>', lambda _: self._provider_changed())
-        mrow = ttk.Frame(left, style='Panel.TFrame')
-        mrow.pack(fill='x', pady=(8, 6))
+        mrow = ttk.Frame(self._model_controls, style='Panel.TFrame')
+        mrow.pack(fill='x', pady=(6, 5))
         mrow.columnconfigure(0, weight=1)
         self.model_box = ttk.Combobox(mrow, textvariable=self.model)
         self.model_box.grid(row=0, column=0, sticky='ew', padx=(0, 5))
@@ -406,27 +552,43 @@ class Studio(tk.Tk):
         self.models_btn = ttk.Button(mrow, text='更新', command=self.refresh_models,
                                      style='Quiet.TButton')
         self.models_btn.grid(row=0, column=1)
-        self.unload_btn = ttk.Button(left, text='選択モデルをアンロード（メモリ解放）',
+        self.unload_btn = ttk.Button(self._model_controls, text='選択モデルをアンロード',
                                      command=self.unload_selected_model,
                                      style='Quiet.TButton')
-        self.unload_btn.pack(anchor='w', pady=(0, 10))
-        ttk.Separator(left).pack(fill='x', pady=(2, 8))
+        self.unload_btn.pack(anchor='w', pady=(0, 6))
+        self._model_expanded = False
+        self._model_toggle = ttk.Button(left, text='AIモデル・接続  ▾',
+                                        command=self._toggle_model_controls,
+                                        style='Quiet.TButton')
+        self._model_toggle.pack(fill='x', pady=(0, 7))
+        self._model_summary = ttk.Label(left, textvariable=self.model, style='Muted.TLabel')
+        self._model_summary.pack(anchor='w', pady=(0, 7))
 
-        ttk.Label(left, text='どんな建築を作りたい？', style='Section.TLabel').pack(anchor='w')
-        ttk.Label(left, text='日本語で自由に指示できます', style='Muted.TLabel').pack(anchor='w', pady=(2, 9))
-        self.prompt = tk.Text(left, height=8, wrap='word', font=('Yu Gothic UI', 11),
+        ttk.Label(left, text='建築アシスタント', style='Section.TLabel').pack(anchor='w')
+        self.prompt_context_label = ttk.Label(
+            left, text='新規設計：日本語で建築を指示',
+            style='Muted.TLabel', wraplength=320)
+        self.prompt_context_label.pack(anchor='w', pady=(2, 6))
+        self.prompt_mode = tk.StringVar(value='new')
+        mode_row = ttk.Frame(left, style='Panel.TFrame')
+        mode_row.pack(fill='x', pady=(0, 5))
+        ttk.Radiobutton(mode_row, text='新しい建築', value='new',
+                        variable=self.prompt_mode).pack(side='left')
+        ttk.Radiobutton(mode_row, text='表示中を修正', value='revise',
+                        variable=self.prompt_mode).pack(side='left', padx=(10, 0))
+        self.prompt = tk.Text(left, height=5, wrap='word', font=('Yu Gothic UI', 10),
                               relief='flat', borderwidth=0, bg='#f5f8fd', fg=c['ink'],
                               padx=12, pady=12, insertbackground=c['ink'],
                               highlightbackground=c['line'], highlightcolor=c['accent'],
                               highlightthickness=1, undo=True)
-        self.prompt.pack(fill='both', expand=True, pady=(0, 8))
-        self.prompt.insert('1.0', '未来的な4階建てのビルを作って。窓がたくさんあるように。')
-        self.generate_btn = ttk.Button(self._creation_actions, text='AIで建築を設計する',
+        self.prompt.pack(fill='x', expand=False, pady=(0, 6))
+        self.generate_btn = ttk.Button(self._creation_actions, text='新しい建築を設計',
                                        command=self.generate, style='Primary.TButton')
         self.generate_btn.pack(fill='x', pady=(0, 3))
-        ttk.Label(self._creation_actions,
-                  text='SOURCE不合格時はAIが1回自動修正（最大2回推論）',
-                  style='Muted.TLabel').pack(anchor='w', pady=(0, 6))
+        self._creation_note = ttk.Label(self._creation_actions,
+                  text='生成ボタンでローカルAIへ1回送信します。結果は未承認案として表示し、保存は別操作です。',
+                  style='Muted.TLabel', wraplength=320)
+        self._creation_note.pack(anchor='w', pady=(0, 5))
         self.repair_generation_btn = ttk.Button(
             self._creation_actions, text='検証不合格のAI案を修正（1回）',
             command=self.repair_failed_generation)
@@ -438,9 +600,13 @@ class Studio(tk.Tk):
                                      command=self.show_sample, style='Quiet.TButton')
         self.sample_btn.pack(anchor='w')
         self.import_v11_btn = ttk.Button(
-            self._creation_actions, text='V11のSOURCE/成果物JSONを読み込む',
+            self._creation_actions, text='SOURCEを開く',
             command=self.import_external_v11_source, style='Quiet.TButton')
-        self.import_v11_btn.pack(anchor='w', pady=(3, 0))
+        self.import_v11_btn.pack(fill='x', pady=(3, 0))
+        self.open_draft_btn = ttk.Button(
+            self._creation_actions, text='保存した未承認案を開く',
+            command=self.open_saved_unapproved_draft, style='Quiet.TButton')
+        self.open_draft_btn.pack(fill='x', pady=(3, 0))
         self.v11_ready_btn = ttk.Button(
             self._creation_actions, text='V11の新しい建築案を確認',
             command=self.import_latest_v11_source, style='Quiet.TButton')
@@ -449,6 +615,7 @@ class Studio(tk.Tk):
         # Keyboard alternative when Windows display scaling limits visible space.
         # ttk.Button.invoke() respects its disabled state, including during AI work.
         self.prompt.bind('<Control-Return>', self._submit_prompt_shortcut)
+        self.prompt.bind('<Control-Shift-Return>', self._submit_prompt_shortcut)
         # Construction is already labelled disabled in the status bar;
         # repeating a multi-line warning here used valuable vertical space.
 
@@ -482,17 +649,6 @@ class Studio(tk.Tk):
                    style='Quiet.TButton').pack(side='left', padx=(8, 0))
         detail_box.bind('<<ComboboxSelected>>', lambda _: self.preview.set_detail(self.detail_mode.get()))
         ttk.Label(tools, text='SOURCE検証・3D編集・Education施工', style='Muted.TLabel').pack(side='right')
-        # Keep the construction button visible without shrinking the creation prompt
-        # on small or high-DPI screens. The advanced panel has the manual XYZ entry.
-        placement = ttk.Frame(right, style='Panel.TFrame')
-        placement.pack(fill='x', pady=(0, 8))
-        ttk.Checkbutton(placement, text='プレイヤーの近くに建築',
-                        variable=self.use_player_position).pack(side='left')
-        self.edu_btn = ttk.Button(placement, text='Minecraft Educationに建てる',
-                                  command=self.start_education_build,
-                                  style='Primary.TButton', state='disabled')
-        self.edu_btn.pack(side='right')
-
         # One-click camera directions for reviewing different facades/floors.
         # Pure view state; no new SOURCE computation, history, or world writes.
         camera_bar = ttk.Frame(right, style='Panel.TFrame')
@@ -504,9 +660,30 @@ class Studio(tk.Tk):
         for name in VoxelPreview.VIEWS:
             button = ttk.Button(self._camera_controls, text=name,
                                 command=lambda selected=name: self.preview.set_view(selected),
-                                style='Quiet.TButton')
+                                style='Quiet.TButton', width=4)
             self.camera_buttons[name] = button
         self._camera_hint = ttk.Label(camera_bar, text='F：全体表示', style='Muted.TLabel')
+
+        editbar = ttk.Frame(right, style='Panel.TFrame')
+        editbar.pack(fill='x', pady=(0, 7))
+        self.edit_scope_btn = ttk.Button(editbar, text='3Dで修正範囲を選ぶ',
+                                         command=self.toggle_edit_scope_pick,
+                                         style='Quiet.TButton')
+        self.edit_scope_btn.pack(side='left')
+        ttk.Label(editbar, text='周囲').pack(side='left', padx=(8, 3))
+        self.edit_scope_radius_box = ttk.Spinbox(editbar, from_=0, to=8, width=3,
+                                                textvariable=self.edit_scope_radius,
+                                                command=self._update_edit_scope_radius)
+        self.edit_scope_radius_box.pack(side='left')
+        self.edit_scope_radius_box.bind('<Return>', lambda _: self._update_edit_scope_radius())
+        self.edit_scope_radius_box.bind('<FocusOut>', lambda _: self._update_edit_scope_radius())
+        ttk.Label(editbar, text='ブロック').pack(side='left', padx=(3, 9))
+        self.edit_scope_label = ttk.Label(editbar, text='対象未選択', style='Muted.TLabel')
+        self.edit_scope_label.pack(side='left', fill='x', expand=True)
+        self.clear_edit_scope_btn = ttk.Button(editbar, text='解除',
+                                               command=self.clear_edit_scope,
+                                               style='Quiet.TButton', state='disabled')
+        self.clear_edit_scope_btn.pack(side='right')
 
         self.reviewbar = ttk.Frame(right, style='Panel.TFrame')
         self.reviewbar.columnconfigure(0, weight=1)
@@ -522,7 +699,11 @@ class Studio(tk.Tk):
         self.compare_draft_btn = ttk.Button(self.reviewbar, text='元の建築を見る',
                                             command=self.toggle_draft_comparison,
                                             style='Quiet.TButton', state='disabled', width=12)
-        self.compare_draft_btn.grid(row=1, column=0, columnspan=3, sticky='w', pady=(6, 0))
+        self.compare_draft_btn.grid(row=1, column=0, sticky='w', pady=(6, 0))
+        self.export_draft_btn = ttk.Button(self.reviewbar, text='未承認の案を保存',
+                                          command=self.export_draft_source, style='Quiet.TButton',
+                                          state='disabled')
+        self.export_draft_btn.grid(row=1, column=1, columnspan=2, sticky='w', pady=(6, 0))
         self._reviewbar_visible = False
         self.viewer_host = ttk.Frame(right, style='Panel.TFrame')
         self.viewer_host.pack(fill='both', expand=True)
@@ -541,6 +722,8 @@ class Studio(tk.Tk):
         self._large_preview = None
         self._large_preview_target_mode = None
         self.preview.on_scene_changed = self._preview_updated
+        if isinstance(self.preview, NativeVoxelPreview):
+            self.preview.on_cell_picked = self._on_edit_cell_picked
         self.preview.pack(fill='both', expand=True)
         sectionbar = ttk.Frame(right, style='Panel.TFrame')
         sectionbar.pack(fill='x', pady=(9, 3))
@@ -571,9 +754,19 @@ class Studio(tk.Tk):
                                        style='Muted.TLabel')
         self.section_scale.configure(state='disabled')
         self.caption = tk.StringVar(value='建築のプレビューがここに表示されます')
-        ttk.Label(right, textvariable=self.caption, style='Muted.TLabel',
-                  wraplength=750).pack(anchor='w', pady=(3, 0))
+        ttk.Separator(left).pack(fill='x', pady=(8, 6))
+        ttk.Label(left, text='対象・処理結果', style='Muted.TLabel').pack(anchor='w')
+        self._assistant_caption_text = tk.StringVar(value='建築のプレビューがここに表示されます')
+        self._assistant_caption = ttk.Label(left, textvariable=self._assistant_caption_text,
+                                             style='Muted.TLabel', wraplength=320,
+                                             justify='left')
+        self._assistant_caption.pack(fill='x', anchor='w', pady=(2, 5))
         self.status = tk.StringVar(value='準備中')
+        self._assistant_status_text = tk.StringVar(value='準備中')
+        self._assistant_status = ttk.Label(left, textvariable=self._assistant_status_text,
+                                            style='Muted.TLabel', wraplength=320,
+                                            justify='left')
+        self._assistant_status.pack(fill='x', anchor='w')
         statusbar = ttk.Frame(root, style='App.TFrame')
         statusbar.pack(fill='x', pady=(12, 0))
         self.cancel_btn = ttk.Button(statusbar, text='生成をキャンセル',
@@ -581,7 +774,7 @@ class Studio(tk.Tk):
         self.cancel_btn.pack(side='right', padx=(8, 0))
         tk.Label(statusbar, textvariable=self.status, bg=c['bg'], fg='#3d5876',
                  anchor='w', font=('Yu Gothic UI', 9)).pack(side='left', fill='x', expand=True)
-        tk.Label(statusbar, text='● Education：接続後ワンクリック', bg=c['bg'], fg=c['caution'],
+        tk.Label(statusbar, text='● 施工機能は無効', bg=c['bg'], fg=c['caution'],
                  font=('Yu Gothic UI', 9)).pack(side='right')
 
         # Advanced controls are constructed once, but never occupy normal view.
@@ -601,6 +794,30 @@ class Studio(tk.Tk):
         self.engine_state = tk.StringVar(value='エンジンを確認中')
         ttk.Label(advanced, text='MABエンジン', style='Section.TLabel').pack(anchor='w')
         ttk.Label(advanced, textvariable=self.engine_state, style='Muted.TLabel').pack(anchor='w', pady=3)
+        ttk.Separator(advanced).pack(fill='x', pady=(5, 8))
+        ttk.Label(advanced, text='V11生成版（隔離候補）', style='Section.TLabel').pack(anchor='w')
+        self.v11_version_state = tk.StringVar(value='未確認 / Studio生成経路へ未接続')
+        ttk.Label(advanced, textvariable=self.v11_version_state, style='Muted.TLabel',
+                  wraplength=720, justify='left').pack(anchor='w', pady=(2, 5))
+        v11_update_row = ttk.Frame(advanced, style='Panel.TFrame')
+        v11_update_row.pack(fill='x', pady=(0, 8))
+        self.v11_check_btn = ttk.Button(v11_update_row, text='V11最新版を確認',
+                                        command=self.check_v11_update)
+        self.v11_check_btn.pack(side='left', padx=(0, 6))
+        self.v11_install_btn = ttk.Button(v11_update_row, text='最新候補を隔離取得',
+                                          command=self.install_v11_candidate, state='disabled')
+        self.v11_install_btn.pack(side='left', padx=(0, 6))
+        self.v11_rollback_btn = ttk.Button(v11_update_row, text='前の候補へ戻す',
+                                           command=self.rollback_v11_candidate, state='disabled')
+        self.v11_rollback_btn.pack(side='left')
+        v11_review_row = ttk.Frame(advanced, style='Panel.TFrame')
+        v11_review_row.pack(fill='x', pady=(0, 5))
+        ttk.Button(v11_review_row, text='保存済みV11 runをレビュー表示',
+                   command=self.open_v11_review).pack(side='left')
+        ttk.Label(v11_review_row, text='検証済みV11コンパイラで再照合。正式B143合格・承認・保存・施工とは分離。',
+                  style='Muted.TLabel', wraplength=520).pack(side='left', padx=(8, 0))
+        ttk.Label(advanced, text='候補コードは実行しません。通常V11実行監視の接続が確立するまで生成未接続です。',
+                  style='Muted.TLabel', wraplength=720).pack(anchor='w', pady=(0, 6))
         self.install_btn = ttk.Button(advanced, text='確認済みB143を導入', command=self.install_baseline)
         self.install_btn.pack(fill='x', pady=(5, 6))
         branchrow = ttk.Frame(advanced)
@@ -629,6 +846,12 @@ class Studio(tk.Tk):
                         variable=self.fast_revision_mode).pack(anchor='w', pady=(0, 8))
         ttk.Separator(advanced).pack(fill='x', pady=(1, 14))
         ttk.Label(advanced, text='地形・Minecraft Education', style='Section.TLabel').pack(anchor='w')
+        self.edu_btn = ttk.Button(advanced, text='Minecraft Educationに建てる',
+                                  command=self.start_education_build,
+                                  style='Primary.TButton', state='disabled')
+        self.edu_btn.pack(fill='x', pady=(8, 4))
+        ttk.Checkbutton(advanced, text='プレイヤーの近くに建築',
+                        variable=self.use_player_position).pack(anchor='w', pady=(0, 6))
         terrainbar = ttk.Frame(advanced)
         terrainbar.pack(fill='x', pady=(9, 6))
         ttk.Label(terrainbar, text='予定位置 XYZ').pack(side='left')
@@ -648,18 +871,31 @@ class Studio(tk.Tk):
         self.edu_stop_btn = ttk.Button(educationbar, text='読取待機を停止',
                                        command=self.stop_education_readonly, state='disabled')
         self.edu_stop_btn.pack(side='left')
-        ttk.Label(advanced, text='建築ボタンはメイン画面にあります。予定位置XYZを原点にします。',
+        ttk.Label(advanced, text='予定位置XYZを原点にします。施工は採用済みARTのみ有効です。',
                   style='Muted.TLabel').pack(anchor='w')
         ttk.Button(advanced, text='閉じる', command=self._advanced.place_forget).pack(side='right', pady=(10, 0))
 
     def _submit_prompt_shortcut(self, _event):
-        self.generate_btn.invoke()
+        # Dispatch only to the action selected in the visible mode control.
+        if self.prompt_mode.get() == 'revise':
+            self.revise_btn.invoke()
+        else:
+            self.generate_btn.invoke()
         return 'break'
+
+    def _toggle_model_controls(self):
+        if self._model_expanded:
+            self._model_controls.pack_forget()
+            self._model_toggle.configure(text='AIモデル・接続  ▾')
+        else:
+            self._model_controls.pack(fill='x', before=self._model_toggle)
+            self._model_toggle.configure(text='AIモデル・接続  ▴')
+        self._model_expanded = not self._model_expanded
 
     def _on_preview_width(self, event):
         # This is a view-only layout switch. Never recompute or mutate SOURCE.
         if event.widget is not None:
-            self._set_compact_layout(event.width < 735)
+            self._set_compact_layout(event.width < 700)
 
     def _set_compact_layout(self, compact: bool):
         if self._compact_layout is compact:
@@ -730,6 +966,8 @@ class Studio(tk.Tk):
             if problem:
                 self.caption.set('前回の設計は安全に開けませんでした。履歴を変更していません: '+problem)
             elif saved is not None:
+                self.edit_scope = None
+                self._update_edit_scope_label()
                 self.failed_generation = None
                 self.current_snapshot = saved
                 self.design = saved['design']
@@ -742,8 +980,124 @@ class Studio(tk.Tk):
                 self._refresh_buttons()
                 self.export_btn.configure(state='normal')
                 self.caption.set('前回の建築「'+self.design['title']+'」をSOURCE再検証して復元（ワールド未変更）')
+            self._offer_saved_unapproved_draft()
             self.refresh_models()
         self._start('前回のSOURCE建築を安全に再開中（推論・施工なし）', work, done, quiet=True)
+
+    def _offer_saved_unapproved_draft(self):
+        """Offer saved proposals after approved-session restore has completed."""
+        if self._startup_draft_offer_shown:
+            return
+        self._startup_draft_offer_shown = True
+        folder = self.manager.root / 'unapproved-drafts'
+        held = 0
+        try:
+            current = self.history.head()
+            head_id = current['revisionId'] if current else None
+            head_sha = current.get('snapshotSha256') if current else None
+            candidates = []
+            for path in folder.glob('*.json'):
+                if not path.is_file() or path.is_symlink():
+                    continue
+                try:
+                    _, metadata = read_unapproved_draft(path)
+                except (StudioError, OSError, ValueError, TypeError):
+                    held += 1
+                    continue
+                if (metadata.get('engineSha') != self.manager.active_sha
+                        or metadata.get('expectedHead') != head_id
+                        or metadata.get('expectedHeadSnapshotSha256') != head_sha):
+                    # Superseded drafts remain on disk, but are not offered as
+                    # current review work after an approval/history change.
+                    continue
+                candidates.append(path)
+        except (StudioError, OSError, ValueError, TypeError):
+            candidates = []
+            held += 1
+        if not candidates:
+            if held:
+                messagebox.showwarning('保存案を復元できません',
+                    f'未承認案ファイル{held}件を破損・不整合のためHOLDしました。\n'
+                    'ファイルと承認済み履歴は変更していません。', parent=self)
+            return
+        if messagebox.askyesno(
+                '保存した未承認案',
+                f'保存済みの未承認案が{len(candidates)}件あります。\n'
+                '承認済み履歴は変更せず、選んだ案を固定B143で確認してレビューを再開しますか？',
+                parent=self):
+            self.open_saved_unapproved_draft()
+
+    def open_saved_unapproved_draft(self):
+        if self.busy or self.pending_revision is not None:
+            return
+        engine = self.manager.active_path
+        if engine is None:
+            messagebox.showwarning('固定B143未導入', '確認済みB143を導入してから開いてください。')
+            return
+        folder = self.manager.root / 'unapproved-drafts'
+        folder.mkdir(parents=True, exist_ok=True)
+        filename = filedialog.askopenfilename(
+            title='保存した未承認案を開く（再検証後も未承認）',
+            initialdir=str(folder), filetypes=[('MAB Studio 未承認案', '*.json')])
+        if filename:
+            return self._open_saved_unapproved_filename(filename)
+
+    def _open_saved_unapproved_filename(self, filename):
+        if self.busy or self.pending_revision is not None:
+            return False
+        engine = self.manager.active_path
+        if engine is None:
+            return False
+        engine_sha = self.manager.active_sha
+        def work():
+            design, metadata = read_unapproved_draft(filename)
+            if engine_sha not in PROJECT_ENGINE_SHAS or metadata['engineSha'] != engine_sha:
+                raise StudioError('保存時と現在の固定B143 SHAが異なります。復元をHOLDしました')
+            head = self.history.head()
+            head_id = head['revisionId'] if head else None
+            head_sha = head.get('snapshotSha256') if head else None
+            if (metadata.get('expectedHead') != head_id
+                    or metadata.get('expectedHeadSnapshotSha256') != head_sha):
+                raise StudioError('保存時から承認済み履歴HEADが変わりました。復元をHOLDしました')
+            scene = run_bridge(engine, design)
+            if (scene['sourceSha256'] != metadata['sourceSha256']
+                    or scene['geometrySha256'] != metadata['geometrySha256']):
+                raise StudioError('SOURCEまたはgeometryのSHAが保存時と異なります。復元をHOLDしました')
+            if metadata['draftKind'] == 'revision':
+                if (head is None or metadata.get('parentId') != head_id
+                        or metadata.get('parentGeometrySha256') != head['geometrySha256']):
+                    raise StudioError('修正案の承認済み基準建築が一致しません。復元をHOLDしました')
+            return design, metadata, scene, head
+        def done(result):
+            design, metadata, scene, head = result
+            kind = metadata['draftKind']
+            candidate = {
+                'kind': kind, 'design': design, 'scene': scene,
+                'delta': (compare_scenes(head['scene'], scene) if kind == 'revision' else None),
+                'engineSha': metadata['engineSha'], 'expectedHead': metadata['expectedHead'],
+                'provider': metadata.get('provider', 'RESTORED_DRAFT'),
+                'model': metadata.get('model', ''),
+                'savedDraftPaths': [str(Path(filename).resolve())],
+                'savedDraftSourceSha': metadata['sourceSha256'],
+                'editScope': copy.deepcopy(metadata.get('editScope')),
+            }
+            if kind == 'revision':
+                candidate['parentId'] = metadata['parentId']
+                candidate['parentGeometrySha256'] = metadata['parentGeometrySha256']
+            self.failed_generation = None
+            self.pending_revision = candidate
+            self.edit_scope = copy.deepcopy(candidate['editScope'])
+            self.edit_scope_radius.set(str(self.edit_scope['radius']) if self.edit_scope else '2')
+            self._update_edit_scope_label()
+            self.view_mode.set('修正案（未承認）')
+            self._refresh_view()
+            self._refresh_buttons()
+            self.caption.set(('保存済みの未承認' + ('修正案' if kind == 'revision' else '建築案')
+                              + '「' + str(design.get('title', ''))[:80]
+                              + '」を復元。承認されていません。'))
+            self.status.set('SOURCE・3D形状・固定B143・承認済みHEADを照合済み。履歴とワールドは未変更です。')
+        self._start('保存した未承認案を固定B143・履歴HEADと照合中', work, done)
+        return True
 
     def _update_engine_label(self):
         sha=self.manager.active_sha
@@ -755,10 +1109,70 @@ class Studio(tk.Tk):
         self.check_btn.configure(state='normal' if not self.busy and self.pending_revision is None else 'disabled')
         self.rollback_btn.configure(state='normal' if not self.busy and self.pending_revision is None else 'disabled')
         self.apply_btn.configure(state='normal' if self.pending_sha and not self.busy and self.pending_revision is None else 'disabled')
+        self._update_v11_version_label()
         if hasattr(self, 'cancel_btn'):
             self.cancel_btn.configure(state='normal' if self.busy and self._active_cancel_event is not None
                                       and not self._active_cancel_event.is_set() else 'disabled')
         self._refresh_buttons()
+
+    def _update_v11_version_label(self):
+        if not hasattr(self, 'v11_version_state'):
+            return
+        idle = not self.busy and self.pending_revision is None
+        try:
+            state = self.v11_versions.status()
+            latest = self._v11_latest_candidate
+            lines = ['StudioのV11実行版: 未接続（B143ローカル生成とは別）']
+            if latest:
+                lines.append(f"最新検出: {latest['version']} / {latest['sha'][:12]}…")
+            else:
+                lines.append('最新検出: 未確認')
+            if state['selected']:
+                version = state['selected_version'] or '版情報なし'
+                lines.append(f"隔離候補: {version} / {state['selected'][:12]}…")
+            else:
+                lines.append('隔離候補: なし')
+            lines.append('生成接続: 未接続。候補コードは実行せず、採用・施工にも使いません。')
+            self.v11_version_state.set('\n'.join(lines))
+            self.v11_check_btn.configure(state='normal' if idle else 'disabled')
+            self.v11_install_btn.configure(state='normal' if idle and latest and
+                latest['sha'] != state['selected'] else 'disabled')
+            self.v11_rollback_btn.configure(state='normal' if idle and state['previous'] else 'disabled')
+        except (OSError, ValueError, TypeError):
+            self.v11_version_state.set('V11候補状態を確認できません / 生成未接続')
+            self.v11_check_btn.configure(state='normal' if idle else 'disabled')
+            self.v11_install_btn.configure(state='disabled')
+            self.v11_rollback_btn.configure(state='disabled')
+
+    def check_v11_update(self):
+        if self.busy or self.pending_revision is not None:
+            return
+        def done(candidate):
+            self._v11_latest_candidate = candidate
+            self._update_v11_version_label()
+            self.status.set('V11最新候補を検出しました。互換性・生成接続とは別に隔離取得できます。')
+        self._start('V11の最新研究HEADを確認中（コードは取得・実行しません）',
+                    latest_v11_commit, done, quiet=True)
+
+    def install_v11_candidate(self):
+        if self.busy or self.pending_revision is not None or not self._v11_latest_candidate:
+            return
+        candidate = dict(self._v11_latest_candidate)
+        def done(path):
+            self._update_v11_version_label()
+            self.status.set('V11候補を隔離キャッシュへ取得しました。Studioの生成経路は未接続です。')
+        self._start('V11候補をSHA固定で隔離取得・構造確認中（実行なし）',
+                    lambda: self.v11_versions.install_candidate(
+                        candidate['sha'], idle=True, version=candidate['version']), done)
+
+    def rollback_v11_candidate(self):
+        if self.busy or self.pending_revision is not None:
+            return
+        def done(sha):
+            self._update_v11_version_label()
+            self.status.set('隔離されたV11候補の選択を前版へ戻しました。生成接続は未接続です。')
+        self._start('隔離V11候補を前版へ戻し中（実行版・B143は変更なし）',
+                    lambda: self.v11_versions.rollback_candidate(idle=True), done)
 
     def _start(self, title, fn, callback=None, quiet=False, cancel_event=None):
         if self.busy:
@@ -793,6 +1207,17 @@ class Studio(tk.Tk):
                 item=self.pending_events.get_nowait()
                 kind,title,result,callback,quiet=item[:5]
                 cancel_event=item[5] if len(item)>5 else None
+                if kind=='dispatch':
+                    acknowledged=item[6] if len(item)>6 else None
+                    if (cancel_event is not None and
+                            self._active_cancel_event is cancel_event and
+                            not cancel_event.is_set()):
+                        self._active_cancel_event=None
+                        self.cancel_btn.configure(state='disabled')
+                        self.status.set('ローカルAIへの1回送信を開始します。所有監視・停止確認まで処理を続けます。')
+                    if acknowledged is not None:
+                        acknowledged.set()
+                    continue
                 if kind=='progress':
                     # A cancelled request can enqueue progress just before a new
                     # request begins. Ignore that stale message, not just the
@@ -836,6 +1261,7 @@ class Studio(tk.Tk):
 
     def _invalidate_scene(self):
         self.failed_generation = None
+        self.edit_scope = None
         self.scene = None
         self.preview.show(None)
         self._sync_section_controls()
@@ -866,27 +1292,43 @@ class Studio(tk.Tk):
         can_undo_draft = (new_draft and not self.busy
                           and self.pending_revision.get('previousDraft') is not None
                           and self.manager.active_path is not None)
+        can_undo_revision = (self.pending_revision is not None and not new_draft
+                             and self.pending_revision.get('kind') == 'revision')
         can_restore_saved = (ready and self.current_snapshot is not None
                              and self.current_snapshot.get('parentId') is not None)
         self.restore_btn.configure(
-            state='normal' if can_undo_draft or can_restore_saved else 'disabled',
-            text='修正前の案に戻す' if can_undo_draft else '前に戻す')
+            state='normal' if can_undo_draft or can_undo_revision or can_restore_saved else 'disabled',
+            text=('修正前の案に戻す' if can_undo_draft else
+                  '修正案を取り消す' if can_undo_revision else '前に戻す'))
         self.import_v11_btn.configure(state='normal' if ready and self.manager.active_path else 'disabled')
+        self.open_draft_btn.configure(state='normal' if ready and self.manager.active_path else 'disabled')
         self.load_btn.configure(state='normal' if ready else 'disabled')
         self.browse_btn.configure(state='normal' if ready else 'disabled')
         self.approve_draft_btn.configure(state='normal' if not self.busy and self.pending_revision else 'disabled')
         self.reject_draft_btn.configure(state='normal' if not self.busy and self.pending_revision else 'disabled')
+        self.export_draft_btn.configure(state='normal' if not self.busy and self.pending_revision
+                                        and self.manager.active_path else 'disabled')
         self.compare_draft_btn.configure(state='normal' if not self.busy and self.pending_revision else 'disabled')
+        self.edit_scope_btn.configure(state='normal' if not self.busy and self.preview.scene else 'disabled')
+        self.edit_scope_radius_box.configure(state='normal' if self.preview.scene else 'disabled')
         if self.pending_revision is not None:
-            self.reviewbar_label.configure(text=('新規案・未保存' if new_draft
-                                                 else '未承認の修正案'))
+            saved_current = (self.pending_revision.get('savedDraftSourceSha')
+                             == (self.pending_revision.get('scene') or {}).get('sourceSha256'))
+            self.reviewbar_label.configure(text=(
+                ('新規案・保存済み（未承認）' if saved_current else '新規案・未保存')
+                if new_draft else
+                ('修正案・保存済み（未承認）' if saved_current else '未承認の修正案')))
+            self.export_draft_btn.configure(
+                text='未承認案を保存し直す' if saved_current else '未承認の案を保存')
             self.approve_draft_btn.configure(text='承認・保存' if new_draft else '修正案を承認')
             self.compare_draft_btn.configure(
                 state='normal' if not self.busy and self.scene is not None else 'disabled')
         self.edu_live_btn.configure(state='normal' if not self.busy else 'disabled')
-        self.edu_btn.configure(state='normal' if (ready and self.current_snapshot is not None
-            and self.scene is not None and self.design is not None
-            and self.manager.active_path is not None) else 'disabled')
+        self.edu_btn.configure(state='normal' if (FORMAL_ART_ADOPTION_VERIFIED and ready
+            and self.current_snapshot is not None and self.scene is not None
+            and self.design is not None and self.manager.active_path is not None) else 'disabled',
+            text='Minecraft Educationに建てる' if FORMAL_ART_ADOPTION_VERIFIED else
+                 '正式ART採用前は施工不可')
         self.edu_stop_btn.configure(state='normal' if self._education_running else 'disabled',
             text='施工を中止' if self._education_building else '読取待機を停止')
         self.gpu_view_btn.configure(state='normal' if not self.busy and self.preview.scene else 'disabled',
@@ -1064,6 +1506,8 @@ class Studio(tk.Tk):
                 text='修正案を見る' if mode == '建築のみ' else '元の建築を見る')
 
     def _start_education_server(self):
+        if not FORMAL_ART_ADOPTION_VERIFIED:
+            return
         # Start accepting Minecraft connections while the GUI is open, not at
         # the moment Build is pressed. The pairing command is needed once per
         # Minecraft connection; subsequent builds are one-click.
@@ -1076,6 +1520,9 @@ class Studio(tk.Tk):
 
     def start_education_build(self):
         """One button to place the selected, approved SOURCE in Minecraft Education."""
+        if not FORMAL_ART_ADOPTION_VERIFIED:
+            messagebox.showwarning('正式ART採用が必要', ART_ADOPTION_HOLD, parent=self)
+            return
         if self.busy or self._education_running or self.pending_revision is not None:
             return
         if not self.current_snapshot or not self.scene or not self.design:
@@ -1092,7 +1539,6 @@ class Studio(tk.Tk):
         displayed_source = self.scene['sourceSha256']
         displayed_geometry = self.scene['geometrySha256']
         placement_by_player = self.use_player_position.get()
-        project_id = self.current_snapshot['projectId']
         self._education_cancel.clear()
         self._education_running = True
         self._education_building = True
@@ -1105,16 +1551,13 @@ class Studio(tk.Tk):
             def progress(msg):
                 self.pending_events.put(('progress', 'Education建築', msg, None, True, None))
             return run_education_build(payload, stop=self._education_cancel,
-                                       on_progress=progress, session=self._education_session,
-                                       project_id=project_id)
+                                       on_progress=progress, session=self._education_session)
         def done(result):
-            self.status.set(f'Education施工応答：{result["confirmedBlocks"]:,}セル更新 '
-                            f'／完成設計 {result["targetCells"]:,}セル（独立読戻し未実施）')
+            self.status.set(f'Educationのコマンド確認済み：{result["confirmedBlocks"]:,}セル')
             messagebox.showinfo('Minecraft Educationへの建築',
-                f'ゲームからのコマンド応答：{result["confirmedBlocks"]:,}セル更新。\n'
-                f'完成設計：{result["targetCells"]:,}セル。\n'
+                f'ゲームのコマンド応答で{result["confirmedBlocks"]:,}セルの配置を確認しました。\n'
                 f'実行記録: {result["receiptPath"]}\n\n'
-                '実際の見た目をご確認ください。全セルの独立読戻しは未実施です。')
+                'ゲーム内の見た目を確認してください。独立した全ブロック読戻しは未実施です。')
         self._start('Education建築：配置中', work, done)
         self.status.set('Educationへ建築を送信しています。未接続ならゲーム内で /wsserver 127.0.0.1:8001 を一度だけ実行')
 
@@ -1382,8 +1825,14 @@ class Studio(tk.Tk):
                              name='MABStudio-V11-readonly-feed', daemon=True).start()
         try:
             ready = newest_v11_ready_source(self.manager.root, self._v11_seen_sha)
+            run_ready = newest_v11_ready_run(self.manager.root, self._v11_seen_run_sha)
             self._v11_ready = ready
-            if ready:
+            self._v11_run_ready = run_ready
+            if run_ready:
+                self.v11_ready_btn.configure(text='R125生成結果を固定B143で確認: ' + run_ready[2])
+                if not self.v11_ready_btn.winfo_manager():
+                    self.v11_ready_btn.pack(anchor='w', pady=(3, 0))
+            elif ready:
                 self.v11_ready_btn.configure(text='V11の新しい案を確認: ' + ready[2][:18])
                 if not self.v11_ready_btn.winfo_manager():
                     self.v11_ready_btn.pack(anchor='w', pady=(3, 0))
@@ -1395,6 +1844,8 @@ class Studio(tk.Tk):
         self._v11_watch_after = self.after(120000, self._check_v11_ready_source)
 
     def import_latest_v11_source(self):
+        if self._v11_run_ready:
+            return self.import_latest_v11_run()
         ready = self._v11_ready
         if not ready or self.busy or self.pending_revision is not None:
             return
@@ -1415,6 +1866,128 @@ class Studio(tk.Tk):
             self._v11_ready = None
             self.v11_ready_btn.pack_forget()
         self._import_v11_filename(str(ready[0]), on_imported=on_loaded)
+
+    def import_latest_v11_run(self):
+        """Review a completed V11 report through the existing ready-feed button."""
+        ready = self._v11_run_ready
+        if not ready or self.busy or self.pending_revision is not None:
+            return
+        engine = self.manager.active_path
+        if engine is None:
+            messagebox.showwarning('固定B143未導入', 'V11結果の受入には確認済みB143が必要です。')
+            return
+        if not self._confirm_replace_failed_generation():
+            return
+        try:
+            previous = self.history.head()
+            expected_head_id = previous['revisionId'] if previous else None
+        except (StudioError, OSError, ValueError) as exc:
+            messagebox.showerror('履歴保護', '保存履歴を確認できません: ' + str(exc))
+            return
+        engine_sha = self.manager.active_sha
+
+        def work():
+            import hashlib
+            report_path = ready[0] / 'RUN_REPORT.json'
+            if report_path.is_symlink() or hashlib.sha256(report_path.read_bytes()).hexdigest() != ready[1]:
+                raise StudioError('V11実行レポートが監視後に変わりました。次回確認まで保留します')
+            result = read_v11_run(
+                ready[0], load_design=lambda p: read_external_b143_source(p, allow_v11_shapes=engine_sha == V11_ENGINE_SHA),
+                compile_design=lambda design: run_bridge(engine, design))
+            if result['reportSha256'] != ready[1]:
+                raise StudioError('V11実行レポートが読み込み中に置き換わりました')
+            return result
+
+        def done(result):
+            if self.manager.active_sha != engine_sha:
+                raise StudioError('固定B143が受入中に変わりました。V11候補を破棄しました')
+            report = result['report']
+            self._hold_generated_candidate(
+                result['design'], result['scene'], 'V11_R125_CANDIDATE',
+                str(report['model']), expected_head_id)
+            # Keep private provenance attached to the in-memory proposal only.
+            # The source handoff and all original V11 output files stay in place.
+            self.pending_revision['v11Run'] = {
+                'directory': str(ready[0]), 'reportSha256': result['reportSha256'],
+                'requestSha256': report['requestSha256'],
+                'originalSha256': report['originalSha256'],
+                'sourceSha256': report['sourceSha256'],
+                'geometrySha256': report['geometrySha256'],
+                'provenance': result['provenance'],
+            }
+            self._v11_seen_run_sha = ready[1]
+            self._v11_run_ready = None
+            self.v11_ready_btn.pack_forget()
+            self.caption.set('V11 R125の新規生成候補 | 固定B143合格 | 未承認・未保存。')
+            self.status.set('V11の要求・原回答・SOURCE診断を同じ実行フォルダに保持。'
+                            'Studio側で固定B143を再検証しました。承認・履歴登録・ART施工は未実施。')
+        self._start('V11実行結果の証跡照合・固定B143再検証中', work, done)
+
+    def open_v11_review(self):
+        """Open a saved V11 run in a separate read-only VTK review window."""
+        if self.busy:
+            return
+        if not native_dependencies_available():
+            messagebox.showwarning('VTKレビューを開けません',
+                'V11レビュー専用表示にはネイティブVTKとPillowが必要です。'
+                '通常プロジェクトの3D状態は変更していません。', parent=self)
+            return
+        initial = Path.home() / 'Documents' / 'Codex'
+        filename = filedialog.askdirectory(
+            title='保存済みV11 R125 runフォルダを選択（レビュー専用）',
+            initialdir=str(initial if initial.is_dir() else Path.home()))
+        if not filename:
+            return
+        run_dir = Path(filename)
+
+        def work():
+            return read_v11_review(run_dir, expected_model='qwen3:14b')
+
+        def done(result):
+            self._show_v11_review(result)
+
+        self._start('保存済みV11 SOURCEをレビュー専用コンパイラで照合中',
+                    work, done)
+
+    def _show_v11_review(self, result):
+        """Render a review scene in an isolated Toplevel; never set Studio state."""
+        if (result.get('status') != 'V11_REVIEW_ONLY'
+                or result.get('formalB143Verified') is not False
+                or result.get('constructionApproved') is not False
+                or result.get('artAdopted') is not False):
+            raise StudioError('V11レビュー専用の安全ラベルが一致しません')
+        popup = tk.Toplevel(self)
+        popup.title('V11レビュー専用 — 固定B143未合格・施工不可')
+        popup.geometry('1040x760')
+        popup.minsize(760, 560)
+        panel = ttk.Frame(popup, padding=10)
+        panel.pack(fill='both', expand=True)
+        ttk.Label(panel, text='V11 REVIEW ONLY  |  固定B143未合格  |  ART未採用  |  施工不可',
+                  style='Section.TLabel').pack(anchor='w')
+        ttk.Label(panel,
+                  text=('V11生成元の実行SHAは保存レポートに記録されていません。'
+                        '下記レビュー用コンパイラでSOURCE/geometry SHAを再照合しました。'),
+                  style='Muted.TLabel', wraplength=980).pack(anchor='w', pady=(3, 6))
+        details = ('報告モデル: ' + result['model'] +
+                   '  |  レビューコンパイラ: ' + result['compilerCommit'][:12] +
+                   '  |  SOURCE: ' + result['sourceSha256'][:16] +
+                   '  |  geometry: ' + result['geometrySha256'][:16])
+        ttk.Label(panel, text=details, style='Muted.TLabel', wraplength=980).pack(anchor='w', pady=(0, 8))
+        viewport = ttk.Frame(panel)
+        viewport.pack(fill='both', expand=True)
+        preview = NativeVoxelPreview(viewport)
+        preview.pack(fill='both', expand=True)
+        preview.show(result['reviewScene'])
+
+        def close_review():
+            try:
+                preview.destroy()
+            finally:
+                popup.destroy()
+        popup.protocol('WM_DELETE_WINDOW', close_review)
+        # Keep explicit references until the reviewer closes the Toplevel.
+        popup._v11_review_preview = preview
+        popup._v11_review_result = result
 
     def import_external_v11_source(self):
         """Open an external B143 design as a NEW unapproved project proposal.
@@ -1451,7 +2024,7 @@ class Studio(tk.Tk):
             return
         engine_sha = self.manager.active_sha
         def work():
-            design = read_external_b143_source(filename)
+            design = read_external_b143_source(filename, allow_v11_shapes=engine_sha == V11_ENGINE_SHA)
             try:
                 scene = run_bridge(engine, design)
             except StudioError as exc:
@@ -1515,6 +2088,15 @@ class Studio(tk.Tk):
             return
         if not prompt or not model:
             messagebox.showwarning('入力不足','日本語指示とローカルLLMモデルを選んでください。')
+            return
+        if self.prompt_mode.get() == 'new':
+            if provider != 'Ollama' or model != V11_STUDIO_MODEL:
+                messagebox.showwarning(
+                    'V11新規生成のモデル設定',
+                    '新しい建築はV11の承認・監視付き入口を使います。'
+                    'Ollama / qwen3:14b を選択してください。')
+                return
+            self._generate_v11_studio_new(prompt, model)
             return
         self._remember_model_choice()
         try:
@@ -1591,6 +2173,79 @@ class Studio(tk.Tk):
         self._start('ローカルAIで設計・必要なら1回修正・MAB SOURCE検証中',work,done,
                     cancel_event=cancel_event)
 
+    def _generate_v11_studio_new(self, prompt, model):
+        """Route every Studio new-building action through the pinned V11 owner.
+
+        There is deliberately no fallback to ask_llm/direct Ollama here.
+        Revision remains a separate, later integration path.
+        """
+        engine = self.manager.active_path
+        if not engine:
+            messagebox.showwarning('未導入', '固定B143エンジンを導入してください。')
+            return
+        try:
+            previous = self.history.head()
+            expected_head_id = previous['revisionId'] if previous else None
+        except (StudioError, OSError, ValueError) as exc:
+            messagebox.showerror('建築履歴の保護',
+                '現在の保存履歴を確認できないため生成を開始しません: ' + str(exc))
+            return
+        if not self._confirm_replace_failed_generation():
+            return
+        engine_sha = self.manager.active_sha
+        cancel_event = threading.Event()
+
+        def work():
+            receipt, run_dir = run_v11_studio_generation(
+                node_exe=node_binary(), prompt=prompt, model=model,
+                bounded=True,
+                cancel_event=cancel_event,
+                on_execution_start=lambda: self._wait_for_v11_dispatch(cancel_event))
+            result = read_v11_run(
+                run_dir, load_design=lambda p: read_external_b143_source(p, allow_v11_shapes=engine_sha == V11_ENGINE_SHA),
+                compile_design=lambda design: run_bridge(engine, design),
+                expected_prompt=prompt, expected_model=model)
+            report = result['report']
+            if (report.get('requestSha256') != receipt.get('briefSha256') or
+                    report.get('sourceSha256') != receipt.get('sourceSha256') or
+                    report.get('geometrySha256') != receipt.get('geometrySha256')):
+                raise V11GenerationError('V11_RECEIPT_SOURCE_SHA_MISMATCH')
+            return receipt, run_dir, result
+
+        def done(value):
+            if self.manager.active_sha != engine_sha:
+                raise StudioError('固定B143が受入中に変わりました。V11候補を破棄しました')
+            receipt, run_dir, result = value
+            self._hold_generated_candidate(
+                result['design'], result['scene'], 'V11_R125_STUDIO', model,
+                expected_head_id)
+            self.pending_revision['v11Run'] = {
+                'directory': str(run_dir),
+                'reportSha256': result['reportSha256'],
+                'receiptSha256': __import__('hashlib').sha256(
+                    json.dumps(receipt, ensure_ascii=False, sort_keys=True,
+                               separators=(',', ':')).encode('utf-8')).hexdigest(),
+                'requestSha256': result['report']['requestSha256'],
+                'originalSha256': result['report']['originalSha256'],
+                'sourceSha256': result['report']['sourceSha256'],
+                'geometrySha256': result['report']['geometrySha256'],
+                'provenance': result['provenance'],
+            }
+            self.caption.set('V11 R125新規生成 | 固定B143合格 | 未承認・未保存。')
+            self.status.set('V11の完了receipt、原回答、SOURCEを照合し、固定B143で再検証しました。'
+                            '候補は3D表示中です。保存・ART採用・施工は行っていません。')
+
+        self._start('V11承認・監視付き新規生成、receipt照合、固定B143再検証中',
+                    work, done, cancel_event=cancel_event)
+
+    def _wait_for_v11_dispatch(self, cancel_event):
+        """Disable cancellation before handing the request to the owned runner."""
+        acknowledged = threading.Event()
+        self.pending_events.put(('dispatch', 'V11 owned run', None, None, True,
+                                 cancel_event, acknowledged))
+        if not acknowledged.wait(timeout=10):
+            raise V11GenerationError('STUDIO_DISPATCH_UI_ACK_TIMEOUT')
+
     def _hold_generated_candidate(self, design, scene, provider, model, expected_head_id,
                                   source_note=''):
         """Present B143-verified new design without silently persisting it.
@@ -1602,10 +2257,12 @@ class Studio(tk.Tk):
         if (head['revisionId'] if head else None) != expected_head_id:
             raise StudioError('建築履歴を保護: 別の操作で保存履歴が変わりました。AI生成案は採用しません')
         self.failed_generation = None
+        self.edit_scope = None
+        self._update_edit_scope_label()
         self.pending_revision = {
             'kind': 'new', 'design': design, 'scene': scene, 'delta': None,
             'engineSha': self.manager.active_sha, 'expectedHead': expected_head_id,
-            'provider': provider, 'model': model,
+            'provider': provider, 'model': model, 'savedDraftPaths': [],
         }
         self.view_mode.set('修正案（未承認）')
         # This is a different building: fit its bounds rather than inheriting
@@ -1742,10 +2399,12 @@ class Studio(tk.Tk):
                                            operation='new', **commit_options)
         self.current_snapshot = snapshot
         self.failed_generation = None
+        self.edit_scope = None
         self.delta = delta
         self.scene = scene
         self.design = design
         self._sync_preview_outputs(design, scene, provider, model)
+        self._update_edit_scope_label()
         self._refresh_view()
         self._refresh_buttons()
         self.caption.set(f'{scene.get("title", "建築")} | {scene["stats"]["voxels"]:,}セル'
@@ -1775,6 +2434,8 @@ class Studio(tk.Tk):
         # Snapshot Tk state on the UI thread, never read Tk variables from
         # the inference worker (which can otherwise fail before the POST).
         revision_mode = 'delta' if self.fast_revision_mode.get() else 'full'
+        edit_scope = normalize_edit_scope(copy.deepcopy(self.edit_scope))
+        scoped_instruction = self._scope_revision_instruction(instruction, edit_scope)
         cancel_event = threading.Event()
         original = self.design
         pinned_hash = self.scene['geometrySha256']
@@ -1786,7 +2447,7 @@ class Studio(tk.Tk):
             if check['geometrySha256'] != pinned_hash:
                 raise StudioError('現在のエンジンは元の設計を再現できません。変更を中止しました')
             ai_started = time.monotonic()
-            draft = ask_llm(provider, inference_model, instruction, revision_base=original,
+            draft = ask_llm(provider, inference_model, scoped_instruction, revision_base=original,
                             revision_mode=revision_mode,
                             on_progress=lambda message: self.pending_events.put(
                                 ('progress', 'LOCAL_LLM', message, None, True, cancel_event)),
@@ -1802,20 +2463,23 @@ class Studio(tk.Tk):
             except StudioError as exc:
                 raise StudioError(f'{exc}\n（AI応答{ai_seconds:.1f}秒後のSOURCE検証で不合格。'
                                   '自動で再推論しません）') from exc
-            return draft, scene
+            delta = assert_changes_within_scope(check, scene, edit_scope)
+            return draft, scene, delta
         def done(data):
-            revised, scene = data
+            revised, scene, delta = data
             # The model response is only a DRAFT. No commit before approval.
             if self.current_snapshot is None or self.scene is None:
                 raise StudioError('修正元が消えたため修正案を破棄しました')
-            delta = compare_scenes(self.scene, scene)
             self.pending_revision = {
-                'design': revised, 'scene': scene, 'delta': delta,
+                'kind': 'revision', 'design': revised, 'scene': scene, 'delta': delta,
                 'parentId': self.current_snapshot['revisionId'],
+                'expectedHead': self.current_snapshot['revisionId'],
                 'parentGeometrySha256': self.scene['geometrySha256'],
                 'engineSha': self.manager.active_sha,
-                'provider': provider, 'model': model,
+                'provider': provider, 'model': model, 'savedDraftPaths': [],
+                'editScope': edit_scope,
             }
+            self.edit_scope = copy.deepcopy(edit_scope)
             # Review the *finished candidate building* first. A colored delta
             # alone does not show usable rooms, shape or architectural quality.
             # Users can still choose '変更差分' from the existing view selector.
@@ -1834,6 +2498,18 @@ class Studio(tk.Tk):
             self.status.set('修正案の検証に成功しました。承認前の設計履歴は未変更です。')
         self._start('AI修正案の検証＋差分計算（ワールドには未反映）',work,done,
                     cancel_event=cancel_event)
+
+    @staticmethod
+    def _scope_revision_instruction(instruction, scope):
+        if scope is None:
+            return instruction
+        low, high = scope['min'], scope['max']
+        return (instruction + '\n\n【3D選択範囲の制約】'
+                f'選択セルは {scope["selected"]}。変更可能範囲は '
+                f'X={low[0]}..{high[0]}, Y={low[1]}..{high[1]}, '
+                f'Z={low[2]}..{high[2]} のみ。範囲外の形・材質・セルを完全に保持し、'
+                '指定範囲の中だけで修正してください。範囲外セルに変化があれば'
+                'Studioが修正案を自動HOLDします。')
 
     def _revise_unapproved_generation(self):
         """Allow improving a *new* B143-pass draft before first approval.
@@ -1861,6 +2537,8 @@ class Studio(tk.Tk):
             messagebox.showerror('生成案の保護', str(exc))
             return
         revision_mode = 'delta' if self.fast_revision_mode.get() else 'full'
+        edit_scope = normalize_edit_scope(copy.deepcopy(self.edit_scope or candidate.get('editScope')))
+        scoped_instruction = self._scope_revision_instruction(instruction, edit_scope)
         original, original_scene = candidate['design'], candidate['scene']
         cancel_event = threading.Event()
         def work():
@@ -1872,7 +2550,7 @@ class Studio(tk.Tk):
                     or checked['sourceSha256'] != original_scene['sourceSha256']):
                 raise StudioError('未承認の生成案を同じB143で再現できません')
             revised = ask_llm(
-                provider, status['inferenceModel'], instruction,
+                provider, status['inferenceModel'], scoped_instruction,
                 revision_base=original, revision_mode=revision_mode,
                 on_progress=lambda msg: self.pending_events.put(
                     ('progress', 'LOCAL_LLM', msg, None, True, cancel_event)),
@@ -1884,9 +2562,10 @@ class Studio(tk.Tk):
             # This is limited to a still-unapproved NEW building; approved
             # revision and external V11 SOURCE paths retain their own rules.
             revised, scene, source_note = self._compile_new_model_draft(engine, revised)
-            return revised, scene, source_note
+            delta = assert_changes_within_scope(original_scene, scene, edit_scope)
+            return revised, scene, source_note, delta
         def done(res):
-            revised, scene, source_note = res
+            revised, scene, source_note, delta = res
             if self.pending_revision is not candidate:
                 raise StudioError('生成案が切り替わりました。古いAI応答は破棄しました')
             # Keep exactly ONE earlier unapproved candidate, not a saved
@@ -1897,9 +2576,13 @@ class Studio(tk.Tk):
                 'scene': copy.deepcopy(original_scene),
                 'provider': candidate['provider'],
                 'model': candidate['model'],
+                'editScope': copy.deepcopy(candidate.get('editScope')),
             }
             candidate['design'] = revised
             candidate['scene'] = scene
+            candidate['delta'] = delta
+            candidate['editScope'] = edit_scope
+            self.edit_scope = copy.deepcopy(edit_scope)
             candidate['provider'] = provider
             candidate['model'] = model
             self.view_mode.set('修正案（未承認）')
@@ -1913,11 +2596,16 @@ class Studio(tk.Tk):
                     work, done, cancel_event=cancel_event)
 
     def undo_or_restore(self):
-        """One existing back button: undo a NEW draft edit or a saved revision."""
+        """Undo a new-draft iteration or cancel an unapproved revision."""
         candidate = self.pending_revision
         if candidate is not None:
             if candidate.get('kind') == 'new' and candidate.get('previousDraft') is not None:
                 self.undo_unapproved_draft()
+            elif candidate.get('kind') == 'revision':
+                # A revision draft is not an approved history entry. Cancel it
+                # and return to the untouched approved SOURCE in one action.
+                self.reject_revision()
+                self.status.set('未承認の部分修正を取り消しました。承認済みSOURCEと履歴は元のままです。')
             return
         self.restore_previous()
 
@@ -1961,6 +2649,10 @@ class Studio(tk.Tk):
             candidate['scene'] = scene
             candidate['provider'] = previous['provider']
             candidate['model'] = previous['model']
+            candidate['editScope'] = copy.deepcopy(previous.get('editScope'))
+            self.edit_scope = copy.deepcopy(previous.get('editScope'))
+            self.edit_scope_radius.set(str(self.edit_scope['radius']) if self.edit_scope else '2')
+            self._update_edit_scope_label()
             del candidate['previousDraft']  # One step back; no hidden redo chain.
             self.view_mode.set('修正案（未承認）')
             self._refresh_view()
@@ -2001,6 +2693,7 @@ class Studio(tk.Tk):
                 self._display_design(candidate['design'], scene, candidate['provider'],
                                      candidate['model'], '利用者が3Dを確認して承認 / 施工なし',
                                      expected_head_id=candidate['expectedHead'])
+                self._remove_candidate_draft_files(candidate)
                 self.pending_revision = None
                 self.view_mode.set('建築のみ')
                 self._refresh_view()
@@ -2029,6 +2722,7 @@ class Studio(tk.Tk):
             self._display_design(candidate['design'], scene, candidate['provider'],
                                  candidate['model'], '承認されたAI修正 / 施工なし',
                                  operation='revision')
+            self._remove_candidate_draft_files(candidate)
             self.pending_revision = None
             self._refresh_buttons()
             # After approval show the actual saved building, not abstract
@@ -2041,14 +2735,33 @@ class Studio(tk.Tk):
     def reject_revision(self):
         if self.pending_revision is None or self.busy:
             return
-        was_new = self.pending_revision.get('kind') == 'new'
+        candidate = self.pending_revision
+        was_new = candidate.get('kind') == 'new'
+        self._remove_candidate_draft_files(candidate)
         self.pending_revision = None
+        self.edit_scope = None
+        self._update_edit_scope_label()
+        if isinstance(self.preview, NativeVoxelPreview):
+            self.preview.set_edit_scope(None)
         self.view_mode.set('建築のみ')
         self._refresh_view()
         self._update_engine_label()
         self.caption.set('AI生成案を破棄しました。保存済み建築と履歴は維持しています。' if was_new else
                          'AI修正案を却下しました。承認済みの元設計と履歴を維持しています。')
         self.status.set('未承認案を破棄しました。Minecraftワールドは未変更です。')
+
+    def _remove_candidate_draft_files(self, candidate):
+        """Retire only draft files attached to an explicitly approved/rejected proposal."""
+        folder = (self.manager.root / 'unapproved-drafts').resolve()
+        for raw in candidate.get('savedDraftPaths', []):
+            try:
+                path = Path(raw).resolve()
+                if path.parent == folder and path.suffix.lower() == '.json':
+                    path.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                # A failed cleanup must not obstruct an explicit decision or
+                # touch files outside the Studio draft folder.
+                continue
 
     def restore_previous(self):
         engine=self.manager.active_path
@@ -2156,6 +2869,8 @@ class Studio(tk.Tk):
         previous=self.history.head()
         expected=previous['revisionId'] if previous is not None else None
         def done(snapshot):
+            self.edit_scope = None
+            self._update_edit_scope_label()
             self.failed_generation = None
             self.current_snapshot=snapshot
             self.design=snapshot['design']
@@ -2181,31 +2896,96 @@ class Studio(tk.Tk):
         if self.pending_revision is not None:
             messagebox.showwarning('修正案は未承認', '承認済みの設計だけを保存できます。')
             return
+        self._export_source(self.design, self.scene)
+
+    def export_draft_source(self):
+        """Save a review copy that will reopen as a draft after restart."""
+        draft = self.pending_revision
+        if draft is None or self.busy:
+            return
+        engine = self.manager.active_path
+        if engine is None or self.manager.active_sha not in PROJECT_ENGINE_SHAS:
+            messagebox.showwarning('固定B143未導入', '固定B143が一致しないため未承認案を保存できません。')
+            return
+        try:
+            head = self.history.head()
+            head_id = head['revisionId'] if head else None
+            if head_id != draft.get('expectedHead'):
+                raise StudioError('承認済み履歴HEADが変わりました。未承認案の保存をHOLDしました')
+        except (StudioError, OSError, ValueError, TypeError) as exc:
+            messagebox.showerror('未承認案の保存をHOLD', str(exc), parent=self)
+            return
+        name = ''.join(c for c in draft['design'].get('id', 'building')
+                       if c.isascii() and (c.isalnum() or c in '-_'))[:45] or 'building'
+        folder = self.manager.root / 'unapproved-drafts'
+        filename = folder / (name + '-' + datetime.now().strftime('%Y%m%d-%H%M%S-')
+                             + uuid.uuid4().hex[:8] + '-unapproved.json')
+        metadata = {
+            'draftKind': draft.get('kind', 'new'),
+            'origin': ('revision' if draft.get('kind') == 'revision' else
+                       'v11-external' if draft.get('provider') == 'V11_EXTERNAL_SOURCE' else
+                       'offline-sample' if draft.get('provider') == 'OFFLINE_SAMPLE' else 'new-ai'),
+            'engineSha': draft['engineSha'],
+            'expectedHead': draft.get('expectedHead'),
+            'expectedHeadSnapshotSha256': head.get('snapshotSha256') if head else None,
+            'editScope': copy.deepcopy(self.edit_scope),
+            'provider': str(draft.get('provider', ''))[:80],
+            'model': str(draft.get('model', ''))[:180],
+        }
+        if draft.get('kind') == 'revision':
+            metadata['parentId'] = draft.get('parentId')
+            metadata['parentGeometrySha256'] = draft.get('parentGeometrySha256')
+        design = json.loads(json.dumps(draft['design'], ensure_ascii=False))
+        source_sha = draft['scene']['sourceSha256']
+        geometry_sha = draft['scene']['geometrySha256']
+        def work():
+            return save_unapproved_draft(filename, design, metadata, source_sha,
+                                         geometry_sha, lambda d: run_bridge(engine, d))
+        def done(path):
+            if self.pending_revision is not draft:
+                raise StudioError('保存中に未承認案が切り替わりました')
+            draft.setdefault('savedDraftPaths', []).append(str(path.resolve()))
+            draft['savedDraftSourceSha'] = source_sha
+            self._refresh_buttons()
+            self.status.set('未承認案を保存しました。承認済み履歴には登録していません: ' + str(path))
+            messagebox.showinfo('未承認案を保存しました',
+                '次回起動時にレビューを再開できます。\n'
+                'この保存は承認や正式履歴への登録ではありません。\n\n' + str(path), parent=self)
+        self._start('未承認案を固定B143で再検証して保存', work, done)
+
+    def _export_source(self, design, scene, *, draft=False):
         engine = self.manager.active_path
         if engine is None:
             messagebox.showwarning('MAB未導入','確認済みB143エンジンが必要です。')
             return
-        name = ''.join(c for c in self.design.get('id','building') if c.isascii() and
+        name = ''.join(c for c in design.get('id','building') if c.isascii() and
                        (c.isalnum() or c in '-_'))[:45] or 'building'
+        label = '未承認案' if draft else '承認済み'
+        suffix = '-unapproved-source.json' if draft else '-source.json'
         filename = filedialog.asksaveasfilename(
-            title='承認済みSOURCE JSONを書き出す（アプリ内履歴とは別）',
-            defaultextension='.json', initialfile=name+'-source.json',
+            title=label+'のSOURCE JSONを書き出す（アプリ内履歴とは別）',
+            defaultextension='.json', initialfile=name+suffix,
             filetypes=[('SOURCE JSON', '*.json')])
         if not filename:
             return
         # Copy bound source/geometry on GUI thread, verify with real MAB worker.
-        design = json.loads(json.dumps(self.design, ensure_ascii=False))
-        source_sha = self.scene['sourceSha256']
-        geometry_sha = self.scene['geometrySha256']
+        design = json.loads(json.dumps(design, ensure_ascii=False))
+        source_sha = scene['sourceSha256']
+        geometry_sha = scene['geometrySha256']
         def work():
             return export_verified_source(filename, design, source_sha,
                                           geometry_sha, lambda d:run_bridge(engine,d))
         def done(path):
-            self.status.set('画面の承認済みSOURCEを検証して保存しました（Minecraft未変更）: '+str(path))
+            self.status.set(label+'のSOURCEを検証して書き出しました: '+str(path))
+            if draft:
+                messagebox.showinfo('未承認案のSOURCEを書き出しました',
+                    '保存先: '+str(path)+'\n\n再起動後は「V11のSOURCE/成果物JSONを読み込む」で未承認案として開けます。'
+                    '\n建築履歴への登録と施工には承認が必要です。')
+                return
             messagebox.showinfo('SOURCE JSON保存完了',
                 '保存先: '+str(path)+'\n\nこれはSOURCE JSONの書き出しです。アプリ内の建築履歴とは別のファイルです。'
                 '\n承認した修正案は建築履歴に自動保存されます。Minecraft施工許可やワールドの復元にはなりません。')
-        self._start('表示中の承認済み設計をSOURCE再検証してJSON保存',work,done)
+        self._start(label+'の設計をSOURCE再検証してJSON保存',work,done)
 
 
 def main():
@@ -2233,13 +3013,7 @@ def main():
     try:
         from app.release_runtime import verify_packaged_runtime
         verify_packaged_runtime()
-        from app.portable_update import launch_ready_at_startup, prepare_in_background
-        if launch_ready_at_startup():
-            return 0  # Next verified version is running; don't start two GUIs.
-        gui = Studio()
-        if getattr(sys, 'frozen', False):
-            gui.after(5000, prepare_in_background)
-        gui.mainloop()
+        Studio().mainloop()
     except (StudioError, OSError, ValueError) as exc:
         try:
             from tkinter import messagebox as startup_messagebox

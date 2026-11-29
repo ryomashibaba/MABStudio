@@ -22,8 +22,17 @@ from app.core import StudioError, atomic_json, node_binary, user_root
 from app.education import parse_probe_coordinates
 
 SCHEMA = 'mab-studio-education-placement-v1'
-BUILD_BRIDGE_SHA256 = '9f31c85adb91d8277f09b95dd56dd795a5b76d1b5f907f195fe5525c20ecc57a'
+# Studio has no trusted input for formal ART adoption. SOURCE approval alone
+# therefore cannot grant authority to change a Minecraft world.
+FORMAL_ART_ADOPTION_VERIFIED = False
+ART_ADOPTION_HOLD = '正式ART採用の確認記録がありません。Studioの承認・保存だけでは施工できません'
+BUILD_BRIDGE_SHA256 = '3162d2c4f29ba9c449902f15fc9d53d6c2ddc35643b4cdb34b9b431c9b48df31'
 MAX_OUTPUT_LINE = 16_384
+
+
+def require_formal_art_adoption() -> None:
+    if not FORMAL_ART_ADOPTION_VERIFIED:
+        raise StudioError(ART_ADOPTION_HOLD)
 
 
 def bridge_path() -> Path:
@@ -48,36 +57,6 @@ def build_payload(scene: dict, xyz: tuple[int, int, int], *, use_player_position
     }
 
 
-SITE_SCHEMA = 'mab-studio-education-site-v1'
-
-
-def _site_file(destination: Path, project_id: str) -> Path:
-    if not isinstance(project_id,str) or len(project_id)!=32 or any(
-            ch not in '0123456789abcdef' for ch in project_id):
-        raise StudioError('Education施工のプロジェクト識別子が不正です')
-    return destination / ('EDUCATION_SITE_' + project_id + '.json')
-
-
-def _site_state(path: Path, project_id: str) -> dict:
-    """A single locally saved placement, not a verified world identifier."""
-    if not path.exists():
-        return {'schema':SITE_SCHEMA,'projectId':project_id,
-                'previous':None,'uncertain':[]}
-    try:
-        if path.stat().st_size > 12 * 1024 * 1024:
-            raise ValueError('oversize')
-        data=json.loads(path.read_text(encoding='utf-8'))
-        if (not isinstance(data,dict) or data.get('schema')!=SITE_SCHEMA or
-            data.get('projectId')!=project_id or
-            (data.get('previous') is not None and not isinstance(data['previous'],dict)) or
-            not isinstance(data.get('uncertain'),list) or
-            len(data['uncertain'])>320000):
-            raise ValueError('schema')
-        return data
-    except (OSError,ValueError,UnicodeError) as exc:
-        raise StudioError('Education施工位置の保存データを確認できません。ワールドは変更しません') from exc
-
-
 class EducationBuildSession:
     """Keep the local SocketBE listener alive between GUI button presses.
 
@@ -99,6 +78,8 @@ class EducationBuildSession:
                 raise StudioError('Education接続が終了しました。Studioを起動し直してください')
             if not self.script.is_file():
                 raise StudioError('Education施工ブリッジがありません')
+            if self.script.resolve() == bridge_path().resolve():
+                require_formal_art_adoption()
             if self.script == bridge_path() and hashlib.sha256(self.script.read_bytes()).hexdigest() != BUILD_BRIDGE_SHA256:
                 raise StudioError('Education施工ブリッジの整合性が一致しません')
             flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
@@ -122,19 +103,11 @@ class EducationBuildSession:
             threading.Thread(target=read_stderr,daemon=True).start()
             return self.process
 
-    def submit(self,payload, *, project_id: str | None = None, resume: dict | None = None):
+    def submit(self,payload):
         proc=self.ensure_started()
         if proc.poll() is not None:raise StudioError('Education接続プロセスが停止しています')
         try:
-            request={'action':'build','payload':payload}
-            if project_id is not None:
-                if not isinstance(project_id,str) or len(project_id)!=32 or any(
-                        ch not in '0123456789abcdef' for ch in project_id):
-                    raise StudioError('プロジェクト識別子が不正です')
-                request['projectId']=project_id
-            if resume is not None:
-                request['resume']=resume
-            proc.stdin.write(json.dumps(request,separators=(',',':'))+'\n')
+            proc.stdin.write(json.dumps({'action':'build','payload':payload},separators=(',',':'))+'\n')
             proc.stdin.flush()
         except (BrokenPipeError,OSError) as e:
             raise StudioError('Education接続へ建築を依頼できません') from e
@@ -158,10 +131,11 @@ class EducationBuildSession:
 def run_education_build(payload: dict, *, stop: threading.Event | None = None,
                         on_progress=None, node: str | None = None,
                         script: Path | None = None, output_root: Path | None = None,
-                        timeout: float = 3600.0, session: EducationBuildSession | None = None,
-                        project_id: str | None = None) -> dict:
+                        timeout: float = 3600.0, session: EducationBuildSession | None = None) -> dict:
     """Send validated blocks; use a persistent paired world if session is provided."""
     script = Path(script) if script is not None else bridge_path()
+    if script.resolve() == bridge_path().resolve():
+        require_formal_art_adoption()
     if not script.is_file():
         raise StudioError('Education施工ブリッジが見つかりません。新しいStudioをビルドしてください')
     if session is None and script == bridge_path() and hashlib.sha256(script.read_bytes()).hexdigest() != BUILD_BRIDGE_SHA256:
@@ -179,14 +153,12 @@ def run_education_build(payload: dict, *, stop: threading.Event | None = None,
         'geometrySha256': payload.get('geometrySha256'),
         'origin': payload.get('origin'),
         'status': 'STARTING', 'confirmedBlocks': 0, 'completedCommands': 0,
-        'targetCells': payload.get('voxels'),
         'readbackVerified': False, 'gameConnectionConfirmed': False,
     }
     output = Queue()
     events = []
     stderr_parts = []
     proc = None
-    site_file = _site_file(destination, project_id) if (session is not None and project_id is not None) else None
     with tempfile.TemporaryDirectory(prefix='mab-education-build-') as temp:
         file = Path(temp) / 'payload.json'
         file.write_text(json.dumps(payload, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
@@ -194,39 +166,7 @@ def run_education_build(payload: dict, *, stop: threading.Event | None = None,
             if session is not None:
                 proc=session.ensure_started()
                 output=session.output
-                resume=None
-                if site_file is not None:
-                    prior=_site_state(site_file,project_id)
-                    pending=set(prior['uncertain'])
-                    current={','.join(str(v) for v in c[:3]):c[3]
-                             for c in payload['primitives']}
-                    old_payload=prior['previous']
-                    same_site=(old_payload is not None and
-                        (payload['placementMode']=='player' or
-                         old_payload.get('origin')==payload['origin']))
-                    if same_site:
-                        old_cells=old_payload.get('primitives')
-                        if not isinstance(old_cells,list) or any(
-                                not isinstance(c,list) or len(c)<4 for c in old_cells):
-                            raise StudioError('保存された施工セルが不正です。既存ワールドは変更しません')
-                        previous={','.join(str(v) for v in c[:3]):c[3]
-                                  for c in old_cells}
-                        pending.update(k for k,v in current.items()
-                                       if previous.get(k)!=v)
-                        pending.update(k for k in previous if k not in current)
-                    else:
-                        pending.update(current)
-                    # Save only cells the next command may actually alter,
-                    # rather than marking the entire unchanged building dirty.
-                    atomic_json(site_file,{'schema':SITE_SCHEMA,
-                        'projectId':project_id,'previous':prior['previous'],
-                        'uncertain':sorted(pending)})
-                    if prior['previous'] is not None:
-                        # Only previous failures need full repair. A healthy
-                        # revision must still send only its actual differences.
-                        resume={'previous':prior['previous'],
-                                'uncertain':prior['uncertain']}
-                session.submit(payload,project_id=project_id,resume=resume)
+                session.submit(payload)
             else:
                 proc = subprocess.Popen(
                     [node, str(script), '--listen', str(file)],
@@ -296,9 +236,6 @@ def run_education_build(payload: dict, *, stop: threading.Event | None = None,
                 if event['type'] == 'result':
                     record['status'] = 'COMMANDS_ACKNOWLEDGED'
                     record['totalCommands'] = event.get('commands')
-                    record['plannedBlocks'] = event.get('plannedBlocks',payload['voxels'])
-                    record['targetCells'] = event.get('targetCells',payload['voxels'])
-                    record['changeCounts'] = event.get('changes')
                     record['readbackVerified'] = False
                     if event.get('sourceSha256') != payload.get('sourceSha256') or (
                             event.get('geometrySha256') != payload.get('geometrySha256')):
@@ -311,15 +248,11 @@ def run_education_build(payload: dict, *, stop: threading.Event | None = None,
                 proc.wait(timeout=2)
             results = [e for e in events if e['type'] == 'result']
             if ((session is None and proc.returncode != 0) or len(results) != 1 or
-                    record['confirmedBlocks'] != record.get('plannedBlocks',payload['voxels'])):
+                    record['confirmedBlocks'] != payload['voxels']):
                 reason = record.get('error') or ''.join(stderr_parts)[-240:] or 'コマンドの全件確認が取れませんでした'
                 raise StudioError('Education施工未完了: ' + reason +
                                   f'（確認済み {record["confirmedBlocks"]}セル。途中まで配置済みの可能性）')
             record['status'] = 'COMMANDS_ACKNOWLEDGED'
-            if site_file is not None:
-                applied={**payload,'origin':record['origin'],'placementMode':'manual'}
-                atomic_json(site_file,{'schema':SITE_SCHEMA,'projectId':project_id,
-                                       'previous':applied,'uncertain':[]})
             return {**record, 'receiptPath': str(receipt)}
         except Exception as exc:
             record['status'] = 'PARTIAL_OR_FAILED'

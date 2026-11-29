@@ -28,6 +28,11 @@ REPO = "ryomashibaba/MinecraftAIBuilder"
 DEFAULT_BRANCH = "feature/b143-universal-llm-building-dsl"
 # Verified via GitHub metadata on 2026-11-17; this SHA is the known B143 contract.
 BASELINE_SHA = "b0295c2f5012877f57ae218ae791634794de7b52"
+# This is the already-reviewed V11 module, byte-identical to the current V11
+# frozen B143. Keep the legacy engine installed and explicitly selectable.
+V11_ENGINE_SHA = "24ea8056f66fec986f887056ffa3129f583aa990"
+V11_B143_SOURCE_SHA256 = "477c4306689d9fa62e91cefb30fa2ca877e934479f824585c5f71c7fdb56455d"
+PROJECT_ENGINE_SHAS = (BASELINE_SHA, V11_ENGINE_SHA)
 HEX40 = re.compile(r"^[a-f0-9]{40}$")
 ENGINE_FILE = "source/ai/b143-building-dsl.mjs"
 SCHEMA = "minecraftaibuilder-b143-building-dsl-v1"
@@ -191,27 +196,28 @@ def branch_sha(branch: str = DEFAULT_BRANCH) -> str:
     return sha
 
 
-def _source_sha256(engine: Path) -> str:
+def _source_sha256(engine: Path, expected_commit: str | None = None) -> str:
     source = engine / ENGINE_FILE
     if not source.is_file():
         raise StudioError("MAB B143エンジンが存在しません")
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
-    if digest != APPROVED_B143_SOURCE_SHA256:
+    allowed = ((V11_B143_SOURCE_SHA256,) if expected_commit == V11_ENGINE_SHA else
+               (APPROVED_B143_SOURCE_SHA256,) if expected_commit is not None else
+               (APPROVED_B143_SOURCE_SHA256, V11_B143_SOURCE_SHA256))
+    if digest not in allowed:
         raise StudioError("B143のコードが安全確認済み版と異なります。更新を保留します")
     return digest
 
 
 def _sandbox_node_args(node: str, engine: Path, inp: Path, out: Path) -> list[str]:
-    # Windows Node ESM resolution may read the parent folder while resolving
-    # exact .mjs filenames. Limit reads to these three approved directories,
-    # not the host filesystem. Node still forbids subprocesses and writes
-    # outside the one scene output file. The B143 source SHA is checked first.
+    # A reviewed B143 source has zero local JS imports: grant only these 3 reads.
+    # Node 22+ permission model blocks unexpected fs reads/writes, workers and
+    # child processes. This is an additional guard, not a full network sandbox.
     script = bridge_script().resolve()
-    module = (engine / ENGINE_FILE).resolve()
     return [node, "--permission",
-            f"--allow-fs-read={script.parent}",
-            f"--allow-fs-read={module.parent}",
-            f"--allow-fs-read={inp.resolve().parent}",
+            f"--allow-fs-read={script}",
+            f"--allow-fs-read={(engine / ENGINE_FILE).resolve()}",
+            f"--allow-fs-read={inp.resolve()}",
             f"--allow-fs-write={out.resolve()}",
             str(script)]
 
@@ -306,7 +312,7 @@ def run_bridge(engine: Path, design: dict, timeout: int = 60) -> dict:
         inp = tmp / "design.json"
         out = tmp / "scene.json"
         inp.write_text(json.dumps(design, ensure_ascii=False), encoding="utf-8")
-        args = _sandbox_node_args(node_binary(), engine, inp, out) + ["compile", str(engine.resolve()), str(inp.resolve()), str(out.resolve())]
+        args = _sandbox_node_args(node_binary(), engine, inp, out) + ["compile", str(engine.resolve()), str(inp), str(out)]
         try:
             r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=d)
         except subprocess.TimeoutExpired as e:
@@ -373,10 +379,7 @@ def _safe_extract_zip(zbytes: bytes, target: Path, expected_commit: str | None =
         for member in items:
             # ZIP entries must be portable to Windows, even during Linux tests.
             name = member.filename
-            # ZIP names can be normalized by zipfile on Windows before
-            # .filename is exposed; refuse the original raw entry as well.
-            if (member.orig_filename != name or "\\" in name or
-                    name.startswith("/") or name.startswith("//")):
+            if "\\" in name or name.startswith("/") or name.startswith("//"):
                 raise StudioError("ZIPにWindows非互換パスがあります")
             parts = name.rstrip("/").split("/")
             if member.is_dir() and parts == [root_name]:
@@ -411,6 +414,17 @@ def _download_reviewed_b143(sha: str) -> bytes:
     The commit AND content hash are pinned. This never tracks a moving branch or
     silently authorizes a newer MAB engine. Offline use works once installed.
     """
+    if sha == V11_ENGINE_SHA:
+        # Reuse the exact existing review compiler, never download a moving
+        # branch or alter the frozen V11 module. Explicit activation only.
+        module = Path(__file__).with_name("v11_review_compiler.mjs")
+        if module.is_symlink() or not module.is_file():
+            raise StudioError("固定V11 B143原本がありません")
+        with module.open("rb") as stream:
+            source = stream.read(MAX_PINNED_MODULE_BYTES + 1)
+        if len(source) > MAX_PINNED_MODULE_BYTES or hashlib.sha256(source).hexdigest() != V11_B143_SOURCE_SHA256:
+            raise StudioError("固定V11 B143原本のSHA-256が一致しません")
+        return source
     if sha != BASELINE_SHA:
         raise StudioError("新しいMABコミットはまだStudioの互換性・安全審査対象外です。導入を保留します")
     url = (f"https://raw.githubusercontent.com/{REPO}/{sha}/"
@@ -459,7 +473,7 @@ class EngineManager:
         evidence = json_read(engine / ".studio-evidence.json")
         if not isinstance(evidence, dict) or evidence.get("commit") != sha:
             raise StudioError("インストール証跡が不正です")
-        digest = _source_sha256(engine)
+        digest = _source_sha256(engine, sha)
         if digest != evidence.get("engineSha256"):
             raise StudioError("エンジンファイルの改変を検出しました")
 
@@ -490,6 +504,7 @@ class EngineManager:
                     _safe_extract_zip(archive, staging, expected_commit=sha)
                     provenance = {"installMethod": "EXPLICIT_ARCHIVE",
                                   "archiveSha256": hashlib.sha256(archive).hexdigest()}
+                _source_sha256(staging, sha)
                 evidence = compatibility_check(staging)
                 atomic_json(staging / ".studio-evidence.json", {"commit": sha,
                             **provenance,
@@ -712,8 +727,10 @@ Minecraftコマンド、ワールド座標、URLは出力しない。
 """
 
 INITIAL_GENERATION_GUIDANCE = """【初回設計】
-まず短く完結させる。10～14要素を目安とし、最大18要素以内で建築意図を表現する。
-外観のシルエット、建築的特徴、複数階の床と入口を優先する。4階建てなら4階を保つ。
+短く完結させるが単純な箱の寄せ集めにしない。通常は18～24要素を使い、最大24要素まで建築意図を表現する。
+最初に建物の外形・階構成・特徴的な屋根や上部構造を決める。正面/側面の壁を巨大な箱1個で済ませず、複数の量塊を段違いに重ね、セットバック、張り出し、庇、柱、塔状コアなどで輪郭に変化をつける。窓・帯・床をまとめすぎて特徴を消さない。
+boxだけで構成せず、意図に合うellipsoidまたはcylinderを少なくとも1要素、主要なシルエットを作る位置に使う。円筒コア、曲面屋根、ドーム、リング状設備など形の意味が分かる造形を優先し、色替えだけを造形差として扱わない。材質数を増やすより形状と凹凸で個性を出す。
+外観のシルエット、建築的特徴、複数階の床と入口を優先する。4階建てなら4つの階が外観から判別できる床線・窓帯・段差を設け、各階を省略しない。
 人が使う建物では、入口のcutを実際の外壁と交差させ、外部から入口までの床・段差をつなぐ。窓も外壁を貫く開口として配置し、必要なら開口にガラスを重ねる。複数階を設ける場合は床と階段で上下階を接続し、柱・設備シャフトを動線として扱わない。要素数に余裕がないときは装飾より入口・動線・採光を優先する。
 「小さな」建物はboundsも控えめにし、幅・奥行12～24、高さ8～18セル程度を目安とする（大きさの指定がなければ32×24×32を避ける）。cutは対象壁の実際の外面を見定め、壁厚を貫通させる。書棚・家具は歩行域を塞ぐ大きな塊にせず、階段は高さを変えた複数段で上下階をつなぐ。特徴的な屋根は厚い全面板にせず、庇や段違いを使う。
 窓列や装飾帯はbox/cut/shellでまとめ、同種の窓を1個ずつ書き並べない。
@@ -798,7 +815,7 @@ DEFAULT_OUTPUT_TOKENS = 6400
 MAX_OUTPUT_TOKENS = 8000
 # A complete B143 source is still verified by the pinned MAB engine. The output
 # grammar only bounds the FIRST proposal so a normal building fits in one reply.
-MAX_MODEL_ELEMENTS = 18
+MAX_MODEL_ELEMENTS = 24
 # Compact output is a first-proposal transport boundary, not a new MAB
 # architecture engine. Full B143 source (including richer revisions) is still
 # checked by the unchanged pinned MAB validate/compile/verify functions.

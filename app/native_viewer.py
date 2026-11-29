@@ -183,6 +183,42 @@ def interactive_frame_size(width: int, height: int, dragging: bool) -> tuple[int
     return max(1, round(width * .72)), max(1, round(height * .72))
 
 
+def camera_fit_distance(bounds: tuple[int, int, int, int, int, int],
+                        direction: tuple[float, float, float],
+                        right: tuple[float, float, float],
+                        up: tuple[float, float, float],
+                        aspect: float, *, fov_degrees: float = 34.0,
+                        margin: float = .90) -> float:
+    """Fit all eight SOURCE bounds corners to the perspective viewport.
+
+    A circumscribed sphere wastes space for long or shallow buildings. Fit the
+    actual oriented bounds in camera space while keeping a small crop margin.
+    """
+    if not 0.0 < margin < 1.0 or aspect <= 0.0:
+        raise ValueError('Invalid camera fit parameters')
+    half = ((bounds[1]-bounds[0])*.5,
+            (bounds[3]-bounds[2])*.5,
+            (bounds[5]-bounds[4])*.5)
+    tangent_y = math.tan(math.radians(fov_degrees)*.5)
+    tangent_x = tangent_y * aspect
+
+    def dot(a, b):
+        return sum(a[i]*b[i] for i in range(3))
+
+    required = 0.0
+    for sx in (-1, 1):
+        for sy in (-1, 1):
+            for sz in (-1, 1):
+                corner = (sx*half[0], sy*half[1], sz*half[2])
+                depth = dot(corner, direction)
+                horizontal = abs(dot(corner, right))
+                vertical = abs(dot(corner, up))
+                required = max(required,
+                               depth + horizontal/(tangent_x*margin),
+                               depth + vertical/(tangent_y*margin))
+    return max(6.0, required)
+
+
 def normal_shade(normal: tuple[int, int, int]) -> float:
     # Intentionally *different* from the old flat palette renderer:
     # directional sun/sky lighting over six side-specific visible surfaces.
@@ -203,7 +239,7 @@ def _vtk_runtime():
         from vtkmodules.vtkCommonDataModel import vtkPolyData, vtkCellArray
         from vtkmodules.vtkFiltersCore import vtkPolyDataNormals
         from vtkmodules.vtkRenderingCore import (vtkRenderer, vtkRenderWindow,
-                    vtkPolyDataMapper, vtkActor, vtkLight)
+                    vtkPolyDataMapper, vtkActor, vtkLight, vtkCellPicker)
         import vtkmodules.vtkRenderingOpenGL2  # register OpenGL2 implementation
         from vtkmodules.vtkRenderingCore import vtkWindowToImageFilter
         from vtkmodules.util.numpy_support import vtk_to_numpy
@@ -223,7 +259,7 @@ class NativeVoxelPreview(tk.Frame):
     DETAIL_LIMITS = VoxelPreview.DETAIL_LIMITS
 
     def __init__(self, master, **kw):
-        super().__init__(master, bg='#101a2a', **kw)
+        super().__init__(master, bg='#f2f5f8', **kw)
         self._vtk = _vtk_runtime()
         self.scene = None
         self.cut_level = None
@@ -253,10 +289,15 @@ class NativeVoxelPreview(tk.Frame):
         self._floor_actors = []
         self._axes_actor = None
         self._scene_node = None
+        self._scene_origin = (0.0, 0.0, 0.0)
+        self._selection_actor = None
+        self.edit_scope = None
+        self.edit_pick_mode = False
+        self.on_cell_picked = None
         self._render = self._vtk['vtkRenderer']()
         self._render.GradientBackgroundOn()
-        self._render.SetBackground(0.065, 0.105, 0.19)
-        self._render.SetBackground2(0.15, 0.24, 0.36)
+        self._render.SetBackground(0.91, 0.935, 0.96)
+        self._render.SetBackground2(0.985, 0.99, 1.0)
         self._window = self._vtk['vtkRenderWindow']()
         self._window.SetOffScreenRendering(True)
         self._window.SetMultiSamples(4)
@@ -280,7 +321,7 @@ class NativeVoxelPreview(tk.Frame):
             light.SetColor(*color)
             light.SetIntensity(intensity)
             self._render.AddLight(light)
-        self._image = tk.Label(self, bg='#101a2a', bd=0, highlightthickness=0,
+        self._image = tk.Label(self, bg='#f2f5f8', bd=0, highlightthickness=0,
                                takefocus=True, cursor='fleur')
         self._image.pack(fill='both', expand=True)
         self._image.bind('<Configure>', lambda _: self._schedule(55, coalesce=True))
@@ -306,8 +347,44 @@ class NativeVoxelPreview(tk.Frame):
 
     def _start_rotate(self, e):
         self._image.focus_set()
+        if self.edit_pick_mode and not (e.state & 0x0001):
+            self.pick_source_cell(e.x, e.y)
+            return 'break'
         self._drag = ('pan' if e.state & 0x0001 else 'rotate', e.x, e.y,
                       self.angle, self.elevation, self.pan_x, self.pan_y)
+
+    def set_edit_pick_mode(self, enabled):
+        self.edit_pick_mode = bool(enabled)
+        self._image.configure(cursor='crosshair' if self.edit_pick_mode else 'fleur')
+
+    def set_edit_scope(self, scope):
+        self.edit_scope = scope
+        self._add_edit_scope_overlay()
+        self.draw()
+
+    def pick_source_cell(self, x, y):
+        """Pick a SOURCE voxel through the existing offscreen VTK scene."""
+        if self._scene_node is None or not self.scene:
+            return None
+        picker = self._vtk['vtkCellPicker']()
+        picker.SetTolerance(.002)
+        picker.PickFromListOn()
+        picker.AddPickList(self._scene_node)
+        height = max(1, self._image.winfo_height())
+        if not picker.Pick(float(x), float(height-y), 0.0, self._render):
+            return None
+        if picker.GetActor() != self._scene_node:
+            return None
+        position = picker.GetPickPosition()
+        normal = picker.GetPickNormal()
+        coordinate = tuple(math.floor(position[i] + self._scene_origin[i]
+                                      - normal[i]*1e-4) for i in range(3))
+        voxels = {tuple(cell[:3]) for cell in self.scene.get('primitives', [])}
+        if coordinate not in voxels:
+            return None
+        if callable(self.on_cell_picked):
+            self.on_cell_picked(coordinate)
+        return coordinate
 
     def _start_pan(self, e):
         self._image.focus_set()
@@ -327,7 +404,9 @@ class NativeVoxelPreview(tk.Frame):
         if mode == 'pan':
             self.pan_x, self.pan_y = px + e.x-x, py + e.y-y
         else:
-            self.angle = angle + (e.x-x)*.009
+            # Keep the grabbed near-side feature under the pointer: screen X
+            # motion is opposite the camera azimuth's positive rotation.
+            self.angle = angle - (e.x-x)*.009
             self.elevation = max(-math.radians(88.5), min(math.radians(88.5),
                                  elevation + (e.y-y)*.007))
         # Coalesce, do NOT debounce: frequent pointer events must not starve
@@ -433,6 +512,9 @@ class NativeVoxelPreview(tk.Frame):
         self.draw()
 
     def _rebuild(self):
+        if self._selection_actor:
+            self._render.RemoveActor(self._selection_actor)
+            self._selection_actor = None
         if self._scene_node:
             self._render.RemoveActor(self._scene_node)
             self._scene_node = None
@@ -462,7 +544,7 @@ class NativeVoxelPreview(tk.Frame):
         except (GPUViewerError, NativeViewerError) as exc:
             self._photo = None
             self._image.configure(text=f'3D表示を安全に停止しました: {exc}', fg='#ecbec6',
-                                  image='', bg='#101a2a')
+                                  image='', bg='#f2f5f8')
             self._bounds = None
             return
         self._surfaces = faces
@@ -476,6 +558,7 @@ class NativeVoxelPreview(tk.Frame):
                         min(v[2] for v in visible), max(v[2] for v in visible)+1)
         self._add_mesh(faces, data['palette'], visible)
         self._add_floor_grid()
+        self._add_edit_scope_overlay()
         self._schedule(40)
 
     def _add_mesh(self, faces, palette, visible):
@@ -488,6 +571,7 @@ class NativeVoxelPreview(tk.Frame):
         # Center-local coordinates maintain GPU float precision for remote XYZ.
         b = self._bounds
         ox, oy, oz = (b[0]+b[1])/2, (b[2]+b[3])/2, (b[4]+b[5])/2
+        self._scene_origin = (ox, oy, oz)
         edge_points = v['vtkPoints']()
         edge_cells = v['vtkCellArray']()
         for surf in faces:
@@ -572,6 +656,43 @@ class NativeVoxelPreview(tk.Frame):
             self._material_actor = actor
         self._add_seams(faces, (ox,oy,oz))
 
+    def _add_edit_scope_overlay(self):
+        if self._selection_actor:
+            self._render.RemoveActor(self._selection_actor)
+            self._selection_actor = None
+        if not self.edit_scope or self._bounds is None:
+            return
+        low, high = self.edit_scope.get('min'), self.edit_scope.get('max')
+        if (not isinstance(low, list) or len(low) != 3
+                or not isinstance(high, list) or len(high) != 3):
+            return
+        ox, oy, oz = self._scene_origin
+        minimum = [low[i] - (ox, oy, oz)[i] - .025 for i in range(3)]
+        maximum = [high[i] + 1 - (ox, oy, oz)[i] + .025 for i in range(3)]
+        corners = [(minimum[0] if not (bits & 1) else maximum[0],
+                    minimum[1] if not (bits & 2) else maximum[1],
+                    minimum[2] if not (bits & 4) else maximum[2]) for bits in range(8)]
+        points, lines = self._vtk['vtkPoints'](), self._vtk['vtkCellArray']()
+        for point in corners:
+            points.InsertNextPoint(*point)
+        for a, b in ((0,1),(2,3),(4,5),(6,7),(0,2),(1,3),
+                     (4,6),(5,7),(0,4),(1,5),(2,6),(3,7)):
+            lines.InsertNextCell(2)
+            lines.InsertCellPoint(a)
+            lines.InsertCellPoint(b)
+        mesh = self._vtk['vtkPolyData']()
+        mesh.SetPoints(points)
+        mesh.SetLines(lines)
+        mapper = self._vtk['vtkPolyDataMapper']()
+        mapper.SetInputData(mesh)
+        actor = self._vtk['vtkActor']()
+        actor.SetMapper(mapper)
+        actor.GetProperty().SetColor(1.0, .67, .12)
+        actor.GetProperty().SetLineWidth(3.0)
+        actor.GetProperty().LightingOff()
+        self._render.AddActor(actor)
+        self._selection_actor = actor
+
     def _add_seams(self, faces, offset):
         """Subtle block joints, unlike the previous monolithic flat geometry."""
         v = self._vtk
@@ -642,8 +763,8 @@ class NativeVoxelPreview(tk.Frame):
         floor_mapper.SetInputConnection(ground.GetOutputPort())
         floor_actor = v['vtkActor']()
         floor_actor.SetMapper(floor_mapper)
-        floor_actor.GetProperty().SetColor(.14,.22,.30)
-        floor_actor.GetProperty().SetOpacity(.50)
+        floor_actor.GetProperty().SetColor(.72,.78,.84)
+        floor_actor.GetProperty().SetOpacity(.32)
         floor_actor.GetProperty().LightingOff()
         self._render.AddActor(floor_actor)
         self._floor_actors.append(floor_actor)
@@ -709,22 +830,20 @@ class NativeVoxelPreview(tk.Frame):
             self._photo = None
             self._image.configure(text='表示するSOURCE建築がありません' if not self.scene else
                                   'この断面には表示セルがありません', image='',
-                                  bg='#101a2a', fg='#b4cee4')
+                                  bg='#f2f5f8', fg='#526174')
             return
         b = self._bounds
-        size_x, size_y, size_z = b[1]-b[0], b[3]-b[2], b[5]-b[4]
-        radius = math.sqrt(size_x*size_x+size_y*size_y+size_z*size_z)*.5
         fov = math.radians(34.0)
         aspect = max(.15, w/max(1,h))
-        # Bounding-sphere fit in the *narrower* viewport dimension.
-        effective_half_angle = math.atan(math.tan(fov/2)*min(1.0,aspect))
-        distance = max(6.0, radius*1.16/math.sin(effective_half_angle))
         direction = (math.sin(self.angle)*math.cos(self.elevation), math.sin(self.elevation),
                      math.cos(self.angle)*math.cos(self.elevation))
         # Physical panning: right and camera-up axes, in world units.
         right = (math.cos(self.angle), 0, -math.sin(self.angle))
         up = (-math.sin(self.elevation)*math.sin(self.angle), math.cos(self.elevation),
               -math.sin(self.elevation)*math.cos(self.angle))
+        distance = camera_fit_distance(b, direction, right, up, aspect,
+                                       fov_degrees=math.degrees(fov))
+        radius = math.sqrt((b[1]-b[0])**2 + (b[3]-b[2])**2 + (b[5]-b[4])**2)*.5
         pixel_world = (2 * math.tan(math.radians(34/2)) * distance /
                        max(1, h) / self.zoom)
         target = tuple(-right[i]*self.pan_x*pixel_world + up[i]*self.pan_y*pixel_world for i in range(3))
@@ -757,7 +876,7 @@ class NativeVoxelPreview(tk.Frame):
             self._photo.paste(bitmap)
         else:
             self._photo = self._vtk['ImageTk'].PhotoImage(bitmap, master=self._image)
-        self._image.configure(image=self._photo, text='', bg='#101a2a')
+        self._image.configure(image=self._photo, text='', bg='#f2f5f8')
         presented = time.perf_counter()
         self._rendered_size = rw, rh
         self._photo_size = w, h

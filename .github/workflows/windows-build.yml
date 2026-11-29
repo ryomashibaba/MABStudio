@@ -13,17 +13,12 @@ on:
       - 'RUN_WINDOWS_ACCEPTANCE.*'
       - '.github/workflows/windows-build.yml'
 
-# Prefer the newest verified build; obsolete pushes must not publish late.
-concurrency:
-  group: ${{ github.ref == 'refs/heads/research/v11-owned-revision-bridge-20261128' && 'mabstudio-p1-offline-candidate' || 'mabstudio-v03-verified-windows-release' }}
-  cancel-in-progress: true
-
 jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 35
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -45,45 +40,11 @@ jobs:
           $sha = (Get-FileHash $source -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($sha -ne '537aa9e4a2b4e027f16179ef7a306b604ca4d850713d6de23940667ed2348e16') { throw 'B143_SOURCE_HASH_MISMATCH' }
           "MAB_B143_VERIFIED_ENGINE=$engine" >> $env:GITHUB_ENV
-      - name: Focused SOURCE and Education regression (no Tk runner dependency)
+      - name: Unit tests including the real pinned B143
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          # setup-python's Tcl/Tk scripts must be resolved from the SAME Python,
-          # not an unrelated runner-installed Tcl. Otherwise Windows runners
-          # can intermittently fail creating Tk with tcl_findLibrary errors.
-          $pyRoot = (python -c "import sys; print(sys.base_prefix)").Trim()
-          $tcl = Join-Path $pyRoot 'tcl/tcl8.6'
-          $tk = Join-Path $pyRoot 'tcl/tk8.6'
-          if (!(Test-Path -LiteralPath (Join-Path $tcl 'init.tcl') -PathType Leaf) -or
-              !(Test-Path -LiteralPath (Join-Path $tk 'tk.tcl') -PathType Leaf)) {
-            throw 'SETUP_PYTHON_TCL_TK_LIBRARIES_MISSING'
-          }
-          $env:TCL_LIBRARY = $tcl
-          $env:TK_LIBRARY = $tk
-          python -c "import tkinter as tk; [(lambda r: (r.withdraw(), r.destroy()))(tk.Tk()) for _ in range(3)]"
-          if ($LASTEXITCODE -ne 0) { throw 'WINDOWS_TK_BOOTSTRAP_FAILED' }
-          python -m pip install pytest pytest-timeout
-          if ($LASTEXITCODE -ne 0) { throw 'PYTEST_INSTALL_FAILED' }
-          # This Windows runner intermittently fails Tk initialization (missing
-          # tk8.6/msgs/en.msg). Gate SOURCE, Education, persistence, and packaging
-          # here; the packaged EXE GUI/native rendering is independently tested
-          # by the dedicated steps below. This is NOT a full GUI unit-test pass.
-          python -m pytest -vv --maxfail=1 --tb=short -rs --timeout=120 --timeout-method=thread `
-            tests/test_core.py `
-            tests/test_education_build.py `
-            tests/test_education_live.py `
-            tests/test_education_readonly.py `
-            tests/test_real_b143_integration.py `
-            tests/test_revisions_terrain.py `
-            tests/test_b143_output_contract.py `
-            tests/test_source_metadata_repair.py `
-            tests/test_release_guards.py `
-            tests/test_node_packaging.py `
-            tests/test_packaged_runtime.py `
-            tests/test_v11_revision_bridge.py `
-            tests/test_v11_feed_and_autoupdate.py
-          if ($LASTEXITCODE -ne 0) { throw 'PYTEST_FAILED' }
+          python -m pip install pytest
+          python -m pytest -q -rs
       - name: Node read-only command allowlist offline test
         shell: pwsh
         run: |
@@ -92,13 +53,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Push-Location app/education_runtime
-          try {
-            npm.cmd install --omit=dev --ignore-scripts --no-audit --no-fund --package-lock
-            if ($LASTEXITCODE -ne 0) { throw 'EDUCATION_NPM_PREPARE_FAILED' }
-          } finally {
-            Pop-Location
-          }
+          npm.cmd install --prefix app/education_runtime --omit=dev --ignore-scripts --no-audit --no-fund --package-lock
+          if ($LASTEXITCODE -ne 0) { throw 'EDUCATION_NPM_PREPARE_FAILED' }
           $pkg = Get-Content -Raw app/education_runtime/node_modules/socket-be/package.json | ConvertFrom-Json
           if ($pkg.version -ne '2.8.0') { throw 'SOCKETBE_VERSION_MISMATCH' }
       - name: Native VTK and Pillow read-only Windows render QA
@@ -106,38 +62,6 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           python -m pip install 'vtk==9.6.2' 'Pillow>=10,<13'
-          if ($LASTEXITCODE -ne 0) { throw 'VTK_INSTALL_FAILED' }
-          # Hosted Windows runners have no OpenGL 3.2 device. Use a runner-only
-          # Mesa OSMesa version that still ships osmesa.dll (removed in 25.1).
-          # Never install drivers system-wide or bundle Mesa with the app.
-          $mesaRoot = Join-Path $env:RUNNER_TEMP 'mab-runner-only-osmesa'
-          $mesaArchive = Join-Path $env:RUNNER_TEMP 'mesa3d-24.3.4-release-msvc.7z'
-          $url = 'https://github.com/pal1000/mesa-dist-win/releases/download/24.3.4/mesa3d-24.3.4-release-msvc.7z'
-          Invoke-WebRequest -Uri $url -OutFile $mesaArchive
-          $archiveSize = (Get-Item -LiteralPath $mesaArchive).Length
-          if ($archiveSize -ne 61425236) { throw 'OSMESA_ARCHIVE_SIZE_MISMATCH' }
-          Write-Host ('Runner-only Mesa 24.3.4 SHA256: ' +
-              (Get-FileHash -LiteralPath $mesaArchive -Algorithm SHA256).Hash.ToLowerInvariant())
-          $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
-          if (!(Test-Path -LiteralPath $sevenZip -PathType Leaf)) { throw '7ZIP_NOT_AVAILABLE' }
-          & $sevenZip t $mesaArchive | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw 'OSMESA_ARCHIVE_INVALID' }
-          New-Item -ItemType Directory -Force -Path $mesaRoot | Out-Null
-          & $sevenZip x -y "-o$mesaRoot" $mesaArchive 'x64/*' | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw 'OSMESA_ARCHIVE_EXTRACT_FAILED' }
-          $mesaBin = Join-Path $mesaRoot 'x64'
-          if (!(Test-Path -LiteralPath (Join-Path $mesaBin 'osmesa.dll') -PathType Leaf) -or
-              !(Test-Path -LiteralPath (Join-Path $mesaBin 'libglapi.dll') -PathType Leaf)) {
-            throw 'OSMESA_REQUIRED_DLL_MISSING'
-          }
-          # Export only to this Actions job, including later packaged EXE pixel QA.
-          # These environment settings are NOT bundled into the user's EXE.
-          $env:PATH = "$mesaBin;$env:PATH"
-          $env:VTK_DEFAULT_OPENGL_WINDOW = 'vtkOSOpenGLRenderWindow'
-          $env:GALLIUM_DRIVER = 'llvmpipe'
-          $mesaBin >> $env:GITHUB_PATH
-          "VTK_DEFAULT_OPENGL_WINDOW=vtkOSOpenGLRenderWindow" >> $env:GITHUB_ENV
-          "GALLIUM_DRIVER=llvmpipe" >> $env:GITHUB_ENV
           python -m app.native_selfcheck --report "$env:RUNNER_TEMP/mab-native-smoke.json"
           if ($LASTEXITCODE -ne 0) { throw 'NATIVE_RENDER_SELF_CHECK_FAILED' }
           $check = Get-Content -Raw "$env:RUNNER_TEMP/mab-native-smoke.json" | ConvertFrom-Json
@@ -146,27 +70,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          # The previous artifact crashed on an RTX Windows PC because this
-          # runner-only Mesa DLL was accidentally bundled under _internal.
-          # PyInstaller's DLL discovery MUST NOT see the CI software renderer.
-          $mesaBin = Join-Path $env:RUNNER_TEMP 'mab-runner-only-osmesa/x64'
-          $mesaPath = $mesaBin.TrimEnd([char]92,[char]47)
-          $env:PATH = (($env:PATH -split ';' |
-            Where-Object { $_.TrimEnd([char]92,[char]47) -ine $mesaPath }) -join ';')
-          Remove-Item Env:VTK_DEFAULT_OPENGL_WINDOW -ErrorAction SilentlyContinue
-          Remove-Item Env:GALLIUM_DRIVER -ErrorAction SilentlyContinue
           python -m pip install pyinstaller
-          if ($LASTEXITCODE -ne 0) { throw 'PYINSTALLER_INSTALL_FAILED' }
           python -m PyInstaller --noconfirm --clean --onedir --windowed --name MABStudio --paths . --collect-all vtkmodules --hidden-import vtkmodules.vtkRenderingOpenGL2 --hidden-import vtkmodules.vtkIOImage --add-data 'app/engine_bridge.mjs;app' --add-data 'app/gpu_viewer_assets;app/gpu_viewer_assets' --add-data 'app/education_runtime;app/education_runtime' app/main.py
-          if ($LASTEXITCODE -ne 0) { throw 'EXE_BUILD_FAILED' }
-          # No accidental Mesa renderer/driver may be shipped to real Windows
-          # machines. Fail the build; do NOT silently delete DLLs post-build.
-          $bad = @(Get-ChildItem -LiteralPath 'dist/MABStudio/_internal' -Recurse -File |
-            Where-Object { $_.Name -match '^(?:libgallium.*|osmesa|libglapi|opengl32|libegl|libglesv2|mesa.*|gallium.*)[.]dll$' })
-          if ($bad.Count -gt 0) {
-            Write-Host ('CI-only graphics DLL found in release: ' + (($bad | ForEach-Object Name) -join ', '))
-            throw 'CI_SOFTWARE_RENDERER_DLL_BUNDLED'
-          }
           python -m app.node_packaging dist/MABStudio
           if ($LASTEXITCODE -ne 0) { throw 'NODE_PACKAGING_AND_LICENSE_FAILED' }
           if (!(Test-Path 'dist/MABStudio/MABStudio.exe')) { throw 'EXE_MISSING' }
@@ -307,20 +212,3 @@ jobs:
           name: MABStudio-Windows-Native-Preview
           path: ${{ runner.temp }}/MABStudio-Windows-Native-Preview.zip
           retention-days: 14
-      - name: Publish verified portable app release for automatic updates
-        if: success() && github.ref == 'refs/heads/main'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $file = Join-Path $env:RUNNER_TEMP 'MABStudio-Windows-Native-Preview.zip'
-          if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
-            throw 'VERIFIED_PORTABLE_ZIP_MISSING'
-          }
-          $tag = 'mabstudio-v03-' + $env:GITHUB_SHA
-          & gh release create $tag $file --repo $env:GITHUB_REPOSITORY `
-            --target $env:GITHUB_SHA --latest `
-            --title ('MAB Studio v0.3 verified ' + $env:GITHUB_SHA.Substring(0,12)) `
-            --notes 'Windows native EXE: CI SOURCE/3D/portable re-extraction PASS. Real local LLM and Minecraft Education world writes require separate acceptance.'
-          if ($LASTEXITCODE -ne 0) { throw 'VERIFIED_RELEASE_PUBLISH_FAILED' }

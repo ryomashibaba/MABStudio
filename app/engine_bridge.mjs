@@ -26,17 +26,4 @@ async function main() {
   fs.writeFileSync(output, JSON.stringify(scene), {encoding: 'utf8', flag: 'wx'});
   process.stdout.write(JSON.stringify({ok:true,sourceSha256:scene.sourceSha256,voxels:scene.primitives.length}) + '\n');
 }
-main().catch(e => {
-  // Report the denied *basename* only: enough to debug a Windows permission
-  // boundary without exposing a user's file paths, prompt, or building JSON.
-  if(e?.code==='ERR_ACCESS_DENIED'){
-    const resource=String(e.resource??'unknown').replace(/\\/g,'/');
-    const input=process.argv[4];
-    const inputGranted=typeof input==='string' &&
-      process.permission?.has('fs.read',path.resolve(input));
-    process.stderr.write('NODE_PERMISSION_DENIED '+String(e.permission??'unknown')+
-      ' '+resource.split('/').pop().slice(0,100)+
-      ' inputGrant='+String(Boolean(inputGranted))+'\n');
-  }else process.stderr.write(String(e?.message || e) + '\n');
-  process.exitCode=1;
-});
+main().catch(e => {process.stderr.write(String(e?.message || e) + '\n');process.exitCode=1;});
