@@ -29,9 +29,11 @@ from app.v11_watch import (newest_v11_ready_source, newest_v11_ready_run,
                            sync_v11_github_ready_source)
 from app.v11_versions import V11Versions, latest_v11_commit
 from app.v11_run_import import read_run as read_v11_run
-from app.v11_studio_generation import (MODEL as V11_STUDIO_MODEL,
+from app.v11_studio_generation import (MODEL as V11_STUDIO_MODEL, V11_HEAD as V11_STUDIO_HEAD,
                                        V11GenerationError,
-                                       run_new_generation as run_v11_studio_generation)
+                                       run_new_generation as run_v11_studio_generation,
+                                       revision_cli_invoker as v11_revision_cli_invoker)
+from app.v11_revision_bridge import generate_revision_draft as generate_v11_revision_draft
 from app.v11_review import read_review as read_v11_review
 from app.diagnostics import check_local_setup, readiness_text
 from app.education import import_b134_readback, parse_probe_coordinates, run_education_readonly
@@ -2540,8 +2542,48 @@ class Studio(tk.Tk):
         edit_scope = normalize_edit_scope(copy.deepcopy(self.edit_scope or candidate.get('editScope')))
         scoped_instruction = self._scope_revision_instruction(instruction, edit_scope)
         original, original_scene = candidate['design'], candidate['scene']
+        use_v11_revision = (candidate.get('provider') == 'V11_R125_STUDIO' and
+                            isinstance(candidate.get('v11Run'), dict))
+        if use_v11_revision and (provider != 'Ollama' or model != V11_STUDIO_MODEL):
+            messagebox.showwarning('V11会話修正のモデル設定',
+                'V11会話修正は既存の承認・監視付き経路を使います。Ollama / qwen3:14b を選択してください。')
+            return
         cancel_event = threading.Event()
         def work():
+            if use_v11_revision:
+                import hashlib
+                base_run = Path(candidate['v11Run']['directory'])
+                output_dir, invoke, invoke_state = v11_revision_cli_invoker(
+                    node_exe=node_binary(), cancel_event=cancel_event,
+                    on_execution_start=lambda: self._wait_for_v11_dispatch(cancel_event))
+                revised, scene = generate_v11_revision_draft(
+                    base_run=base_run, current_scene=original_scene,
+                    instruction=scoped_instruction, output_dir=output_dir,
+                    engine=engine, head=V11_STUDIO_HEAD, invoke=invoke,
+                    cancelled=cancel_event.is_set)
+                receipt = invoke_state.get('receipt')
+                if not isinstance(receipt, dict):
+                    raise V11GenerationError('V11_REVISION_RECEIPT_MISSING')
+                report_path = output_dir / 'RUN_REPORT.json'
+                report_raw = report_path.read_bytes()
+                report = json.loads(report_raw.decode('utf-8'))
+                receipt_sha = hashlib.sha256(json.dumps(
+                    receipt, ensure_ascii=False, sort_keys=True,
+                    separators=(',', ':')).encode('utf-8')).hexdigest()
+                v11_run = {
+                    'directory': str(output_dir),
+                    'reportSha256': hashlib.sha256(report_raw).hexdigest(),
+                    'receiptSha256': receipt_sha,
+                    'requestSha256': report['requestSha256'],
+                    'originalSha256': report['originalSha256'],
+                    'sourceSha256': report['sourceSha256'],
+                    'geometrySha256': report['geometrySha256'],
+                    'provenance': {'mode': 'revision',
+                        'basePlanSha256': receipt['basePlanSha256'],
+                        'sourceDiagnosisSha256': receipt['sourceDiagnosisSha256']},
+                }
+                delta = assert_changes_within_scope(original_scene, scene, edit_scope)
+                return revised, scene, None, delta, v11_run
             status = verify_loaded_model(provider, model)
             # Revalidate the draft that is actually visible in 3D, not a
             # separately loaded approved project or the stale latest output.
@@ -2563,11 +2605,16 @@ class Studio(tk.Tk):
             # revision and external V11 SOURCE paths retain their own rules.
             revised, scene, source_note = self._compile_new_model_draft(engine, revised)
             delta = assert_changes_within_scope(original_scene, scene, edit_scope)
-            return revised, scene, source_note, delta
+            return revised, scene, source_note, delta, None
         def done(res):
-            revised, scene, source_note, delta = res
+            revised, scene, source_note, delta, v11_run = res
             if self.pending_revision is not candidate:
                 raise StudioError('生成案が切り替わりました。古いAI応答は破棄しました')
+            if self.manager.active_sha != candidate['engineSha']:
+                raise StudioError('固定B143が修正中に変わりました。修正案を破棄しました')
+            head = self.history.head()
+            if (head['revisionId'] if head else None) != candidate['expectedHead']:
+                raise StudioError('保存済み履歴が修正中に変わりました。修正案を破棄しました')
             # Keep exactly ONE earlier unapproved candidate, not a saved
             # revision or an unlimited hidden history. Revert a disappointing
             # AI iteration without repeating expensive inference.
@@ -2577,6 +2624,7 @@ class Studio(tk.Tk):
                 'provider': candidate['provider'],
                 'model': candidate['model'],
                 'editScope': copy.deepcopy(candidate.get('editScope')),
+                'v11Run': copy.deepcopy(candidate.get('v11Run')),
             }
             candidate['design'] = revised
             candidate['scene'] = scene
@@ -2585,6 +2633,8 @@ class Studio(tk.Tk):
             self.edit_scope = copy.deepcopy(edit_scope)
             candidate['provider'] = provider
             candidate['model'] = model
+            if v11_run is not None:
+                candidate['v11Run'] = v11_run
             self.view_mode.set('修正案（未承認）')
             self._refresh_view(preserve_camera=True)
             self._refresh_buttons()
@@ -2650,6 +2700,8 @@ class Studio(tk.Tk):
             candidate['provider'] = previous['provider']
             candidate['model'] = previous['model']
             candidate['editScope'] = copy.deepcopy(previous.get('editScope'))
+            if 'v11Run' in previous:
+                candidate['v11Run'] = copy.deepcopy(previous['v11Run'])
             self.edit_scope = copy.deepcopy(previous.get('editScope'))
             self.edit_scope_radius.set(str(self.edit_scope['radius']) if self.edit_scope else '2')
             self._update_edit_scope_label()

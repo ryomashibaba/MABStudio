@@ -13,8 +13,8 @@ from pathlib import Path
 import subprocess
 import uuid
 
-V11_HEAD = 'eddddb7db8e646dacf4848c13d7dfc8486879502'
-V11_BRANCH = 'research/r125-v6-readonly-facade-diagnostic-20261111'
+V11_HEAD = 'db57eceb714737c3aabcc344ca6bc95aa78e0d06'
+V11_BRANCH = 'research/r125-v44-studio-revision-20261129'
 MODEL = 'qwen3:14b'
 MODEL_DIGEST = 'bdbd181c33f2ed1b31c972991882db3cf4d192569092138a7d29e973cd9debe8'
 RECEIPT_SCHEMA = 'r125-studio-owned-result-v1'
@@ -251,3 +251,80 @@ def run_new_generation(*, node_exe: str, prompt: str, model: str = MODEL,
     validate_source_ready_receipt(receipt, request=prepared, out_dir=out_dir,
                                   bounded=bounded)
     return receipt, out_dir
+
+
+def revision_cli_invoker(*, node_exe: str, repo: Path | None = None,
+                         private_module: Path | None = None,
+                         strata_repo: Path | None = None,
+                         cancel_event=None, on_execution_start=None):
+    """Return a POST-free-prep/one-shot bounded CLI adapter for P1 revision.
+
+    The caller supplies the immutable base plan and invokes this adapter first
+    with --prepare-studio-revision, then once with --studio-revision-bounded.
+    Approval is request-hash bound and lives only in the child environment.
+    """
+    repo = Path(repo or default_v11_repo())
+    if repo.is_symlink():
+        raise V11GenerationError('V11_REPO_SYMLINK')
+    repo = repo.resolve(strict=True)
+    try:
+        head = subprocess.run(['git', '-C', str(repo), 'rev-parse', 'HEAD'],
+                              capture_output=True, text=True, check=True, timeout=8).stdout.strip()
+        branch = subprocess.run(['git', '-C', str(repo), 'branch', '--show-current'],
+                                capture_output=True, text=True, check=True, timeout=8).stdout.strip()
+        dirty = subprocess.run(['git', '-C', str(repo), 'status', '--porcelain=v1',
+                                '--untracked-files=normal'], capture_output=True,
+                               text=True, check=True, timeout=8).stdout
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise V11GenerationError('V11_CHECKOUT_PREFLIGHT_FAILED') from exc
+    if head != V11_HEAD or branch != V11_BRANCH or dirty:
+        raise V11GenerationError('V11_CHECKOUT_NOT_PINNED_CLEAN')
+    private_module = Path(private_module or default_private_module()).resolve(strict=True)
+    strata_repo = Path(strata_repo or default_strata_repo()).resolve(strict=True)
+    env = _child_env(private_module=private_module, strata_repo=strata_repo)
+    out_dir = private_run_parent() / (uuid.uuid4().hex + '-revision')
+    if out_dir.exists() or out_dir.is_symlink():
+        raise V11GenerationError('PRIVATE_RUN_DIRECTORY_ALREADY_EXISTS')
+    script = repo / 'scripts' / 'r125-local-architecture-plan-owned.mjs'
+    if not script.is_file():
+        raise V11GenerationError('V11_STUDIO_RUNNER_MISSING')
+    state: dict = {'request': None, 'receipt': None}
+
+    def invoke(argv: list[str]) -> dict:
+        if not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv):
+            raise V11GenerationError('V11_REVISION_ARGUMENTS_INVALID')
+        child_env = dict(env)
+        if argv[0] == '--prepare-studio-revision':
+            if cancel_event is not None and cancel_event.is_set():
+                raise V11GenerationError('CANCELLED_BEFORE_V11_REVISION_PREPARATION')
+            if state['request'] is not None:
+                raise V11GenerationError('V11_REVISION_PREPARATION_REPEATED')
+            command = [node_exe, str(script), *argv]
+        elif argv[0] == '--studio-revision-bounded':
+            request = state.get('request')
+            if (not isinstance(request, dict) or len(argv) < 2 or
+                    argv[1] != request.get('requestSha256')):
+                raise V11GenerationError('V11_REVISION_APPROVAL_REQUEST_MISMATCH')
+            if cancel_event is not None and cancel_event.is_set():
+                raise V11GenerationError('CANCELLED_BEFORE_V11_REVISION_POST')
+            if on_execution_start is not None:
+                on_execution_start()
+            if cancel_event is not None and cancel_event.is_set():
+                raise V11GenerationError('CANCELLED_BEFORE_V11_REVISION_POST')
+            child_env['MAB_R125_STUDIO_NEW_APPROVAL'] = (
+                f"APPROVE ONE R125 QWEN3:14B STUDIO REVISION POST {request['requestSha256']} "
+                f"ON HEAD {request['headSha']}")
+            command = [node_exe, str(script), *argv]
+        else:
+            raise V11GenerationError('V11_REVISION_CLI_MODE_INVALID')
+        code, value = _run_json(command, env=child_env, cwd=repo)
+        if argv[0] == '--prepare-studio-revision':
+            if code != 0:
+                raise V11GenerationError('V11_REVISION_PREPARATION_FAILED: ' +
+                                         str(value.get('reason') or 'PREPARE_HOLD'))
+            state['request'] = value
+        else:
+            state['receipt'] = value
+        return value
+
+    return out_dir, invoke, state
