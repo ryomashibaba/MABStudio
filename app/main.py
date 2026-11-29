@@ -1066,21 +1066,41 @@ class Studio(tk.Tk):
                     or scene['geometrySha256'] != metadata['geometrySha256']):
                 raise StudioError('SOURCEまたはgeometryのSHAが保存時と異なります。復元をHOLDしました')
             v11_run = metadata.get('v11Run')
-            if v11_run is not None:
-                run_dir = Path(v11_run['directory'])
+            def verify_v11_run(pointer):
+                run_dir = Path(pointer['directory'])
                 report_path = run_dir / 'RUN_REPORT.json'
                 if (run_dir.is_symlink() or not run_dir.is_dir()
                         or report_path.is_symlink() or not report_path.is_file()
                         or __import__('hashlib').sha256(report_path.read_bytes()).hexdigest()
-                        != v11_run['reportSha256']):
+                        != pointer['reportSha256']):
                     raise StudioError('V11実行レポートが保存後に欠損または変更されました。改訂をHOLDしました')
+            if v11_run is not None:
+                verify_v11_run(v11_run)
+            previous_metadata = metadata.get('previousDraft')
+            previous = None
+            if previous_metadata is not None:
+                previous_design = previous_metadata['design']
+                previous_scene = run_bridge(engine, previous_design)
+                if (previous_scene['sourceSha256'] != previous_metadata['sourceSha256']
+                        or previous_scene['geometrySha256'] != previous_metadata['geometrySha256']):
+                    raise StudioError('保存済みUndo元を固定B143で再現できません。UndoをHOLDしました')
+                previous_v11_run = previous_metadata.get('v11Run')
+                if previous_v11_run is not None:
+                    verify_v11_run(previous_v11_run)
+                previous = {
+                    'design': previous_design, 'scene': previous_scene,
+                    'provider': previous_metadata['provider'], 'model': previous_metadata['model'],
+                    'editScope': copy.deepcopy(previous_metadata.get('editScope')),
+                }
+                if previous_v11_run is not None:
+                    previous['v11Run'] = copy.deepcopy(previous_v11_run)
             if metadata['draftKind'] == 'revision':
                 if (head is None or metadata.get('parentId') != head_id
                         or metadata.get('parentGeometrySha256') != head['geometrySha256']):
                     raise StudioError('修正案の承認済み基準建築が一致しません。復元をHOLDしました')
-            return design, metadata, scene, head
+            return design, metadata, scene, head, previous
         def done(result):
-            design, metadata, scene, head = result
+            design, metadata, scene, head, previous = result
             kind = metadata['draftKind']
             candidate = {
                 'kind': kind, 'design': design, 'scene': scene,
@@ -1094,6 +1114,8 @@ class Studio(tk.Tk):
             }
             if metadata.get('v11Run') is not None:
                 candidate['v11Run'] = copy.deepcopy(metadata['v11Run'])
+            if previous is not None:
+                candidate['previousDraft'] = previous
             if kind == 'revision':
                 candidate['parentId'] = metadata['parentId']
                 candidate['parentGeometrySha256'] = metadata['parentGeometrySha256']
@@ -3000,6 +3022,21 @@ class Studio(tk.Tk):
                 'directory': draft['v11Run'].get('directory'),
                 'reportSha256': draft['v11Run'].get('reportSha256'),
             }
+        previous = draft.get('previousDraft')
+        if isinstance(previous, dict) and isinstance(previous.get('scene'), dict):
+            metadata['previousDraft'] = {
+                'design': json.loads(json.dumps(previous['design'], ensure_ascii=False)),
+                'sourceSha256': previous['scene']['sourceSha256'],
+                'geometrySha256': previous['scene']['geometrySha256'],
+                'provider': str(previous.get('provider', ''))[:80],
+                'model': str(previous.get('model', ''))[:180],
+                'editScope': copy.deepcopy(previous.get('editScope')),
+            }
+            if isinstance(previous.get('v11Run'), dict):
+                metadata['previousDraft']['v11Run'] = {
+                    'directory': previous['v11Run'].get('directory'),
+                    'reportSha256': previous['v11Run'].get('reportSha256'),
+                }
         if draft.get('kind') == 'revision':
             metadata['parentId'] = draft.get('parentId')
             metadata['parentGeometrySha256'] = draft.get('parentGeometrySha256')

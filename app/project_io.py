@@ -30,6 +30,32 @@ def _validate_v11_run(value) -> dict:
     return {'directory': directory, 'reportSha256': report_sha}
 
 
+def _validate_previous_draft(value) -> dict:
+    """Validate the single SOURCE snapshot needed for one-step Undo."""
+    if not isinstance(value, dict):
+        raise StudioError('未承認案のUndo元情報が不正です')
+    design = value.get('design')
+    if not isinstance(design, dict) or design.get('schema') != SCHEMA:
+        raise StudioError('未承認案のUndo元SOURCEが不正です')
+    source_sha, geometry_sha = value.get('sourceSha256'), value.get('geometrySha256')
+    if not all(isinstance(v, str) and _HEX64.fullmatch(v)
+               for v in (source_sha, geometry_sha)):
+        raise StudioError('未承認案のUndo元hashが不正です')
+    provider, model = value.get('provider', ''), value.get('model', '')
+    if (not isinstance(provider, str) or len(provider) > 80
+            or not isinstance(model, str) or len(model) > 180):
+        raise StudioError('未承認案のUndo元モデル情報が不正です')
+    previous = {
+        'design': design, 'sourceSha256': source_sha,
+        'geometrySha256': geometry_sha, 'provider': provider, 'model': model,
+    }
+    if 'editScope' in value:
+        previous['editScope'] = normalize_edit_scope(value['editScope'])
+    if 'v11Run' in value:
+        previous['v11Run'] = _validate_v11_run(value['v11Run'])
+    return previous
+
+
 def save_unapproved_draft(filename, design, metadata, source_sha: str,
                           geometry_sha: str, compile_with_mab) -> Path:
     """Save a verifiable review package outside RevisionStore history."""
@@ -66,6 +92,11 @@ def save_unapproved_draft(filename, design, metadata, source_sha: str,
         metadata['editScope'] = normalize_edit_scope(metadata['editScope'])
     if 'v11Run' in metadata:
         metadata['v11Run'] = _validate_v11_run(metadata['v11Run'])
+    if 'previousDraft' in metadata:
+        previous = metadata['previousDraft'] = _validate_previous_draft(metadata['previousDraft'])
+        previous_scene = compile_with_mab(previous['design'])
+        _check_compiled_source(previous_scene, previous['sourceSha256'],
+                               previous['geometrySha256'])
     if (metadata['draftKind'] == 'revision') != (metadata['origin'] == 'revision'):
         raise StudioError('未承認案の種類と由来が一致しません')
     if metadata['draftKind'] == 'revision':
@@ -144,6 +175,8 @@ def read_unapproved_draft(filename) -> tuple[dict, dict]:
         metadata['editScope'] = normalize_edit_scope(metadata['editScope'])
     if 'v11Run' in metadata:
         metadata['v11Run'] = _validate_v11_run(metadata['v11Run'])
+    if 'previousDraft' in metadata:
+        metadata['previousDraft'] = _validate_previous_draft(metadata['previousDraft'])
     if metadata['draftKind'] == 'revision':
         if (metadata.get('origin') != 'revision'
                 or not isinstance(metadata.get('parentId'), str)

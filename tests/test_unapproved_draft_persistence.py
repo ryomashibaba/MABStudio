@@ -36,6 +36,11 @@ def test_unapproved_package_round_trip_and_tamper_hold(tmp_path):
     assert metadata['origin'] == 'v11-external'
     assert metadata['sourceSha256'] == scene['sourceSha256']
     assert metadata['geometrySha256'] == scene['geometrySha256']
+    package = json.loads(saved.read_text(encoding='utf-8'))
+    package['design']['title'] = 'edited'
+    saved.write_text(json.dumps(package), encoding='utf-8')
+    with pytest.raises(core.StudioError, match='改変|破損|内容改変'):
+        read_unapproved_draft(saved)
 
 
 def test_v11_run_pointer_survives_unapproved_package_round_trip(tmp_path):
@@ -59,12 +64,24 @@ def test_v11_run_pointer_survives_unapproved_package_round_trip(tmp_path):
             _metadata(v11Run={'directory': 'relative', 'reportSha256': 'f' * 64}),
             scene['sourceSha256'], scene['geometrySha256'], lambda _: scene)
 
-    package = json.loads(saved.read_text(encoding='utf-8'))
-    package['design']['title'] = 'edited'
-    saved.write_text(json.dumps(package), encoding='utf-8')
-    with pytest.raises(core.StudioError, match='改変|破損|内容改変'):
-        read_unapproved_draft(saved)
 
+def test_saved_unapproved_package_keeps_one_source_only_undo_snapshot(tmp_path):
+    original = example_library()
+    revised = copy.deepcopy(original)
+    revised['title'] = '保存済み修正案'
+    scenes = {original['title']: _scene(original), revised['title']: _scene(revised)}
+    prior = {'design': original, 'sourceSha256': scenes[original['title']]['sourceSha256'],
+             'geometrySha256': scenes[original['title']]['geometrySha256'],
+             'provider': 'V11_R125_STUDIO', 'model': 'qwen3:14b'}
+    saved = save_unapproved_draft(
+        tmp_path / 'undo-unapproved.json', revised,
+        _metadata(previousDraft=prior), scenes[revised['title']]['sourceSha256'],
+        scenes[revised['title']]['geometrySha256'], lambda d: scenes[d['title']])
+    loaded, metadata = read_unapproved_draft(saved)
+    assert loaded == revised
+    assert metadata['previousDraft']['design'] == original
+    assert metadata['previousDraft']['sourceSha256'] == prior['sourceSha256']
+    assert metadata['previousDraft']['geometrySha256'] == prior['geometrySha256']
 
 def test_unapproved_package_holds_wrong_engine_and_compile_hash(tmp_path):
     design = example_library()
@@ -145,6 +162,53 @@ def test_saved_v11_draft_keeps_private_revision_origin_and_holds_changed_report(
     app._open_saved_unapproved_filename(path)
     _complete(app)
     assert app.pending_revision is None
+
+
+def test_saved_revised_draft_reloads_and_undoes_to_original_v11_source(
+        studio, monkeypatch, tmp_path):
+    app, _ = studio
+    monkeypatch.setattr(studio_main.messagebox, 'showinfo', lambda *a, **k: None)
+    monkeypatch.setattr(studio_main.messagebox, 'showerror', lambda *a, **k: None)
+    original = copy.deepcopy(example_library())
+    revised = copy.deepcopy(original)
+    revised['title'] = '観光案内所の修正版'
+    original_scene, revised_scene = _scene(original), _scene(revised)
+    monkeypatch.setattr(studio_main, 'run_bridge', lambda _, d: _scene(d))
+    head = app.history.head()
+    run_dir = tmp_path / 'owned-run'
+    run_dir.mkdir()
+    report = run_dir / 'RUN_REPORT.json'
+    report.write_text('{"sourceVerified":true}', encoding='utf-8')
+    pointer = {'directory': str(run_dir),
+               'reportSha256': __import__('hashlib').sha256(report.read_bytes()).hexdigest()}
+    app._hold_generated_candidate(revised, revised_scene, 'Ollama', 'qwen3:14b',
+                                  head['revisionId'])
+    app.pending_revision['v11Run'] = pointer
+    app.pending_revision['previousDraft'] = {
+        'design': original, 'scene': original_scene,
+        'provider': 'V11_R125_STUDIO', 'model': 'qwen3:14b',
+        'editScope': None, 'v11Run': pointer,
+    }
+    app.export_draft_source()
+    _complete(app)
+    path = next((app.manager.root / 'unapproved-drafts').glob('*.json'))
+    _, metadata = read_unapproved_draft(path)
+    assert metadata['previousDraft']['design'] == original
+    assert metadata['previousDraft']['v11Run'] == pointer
+
+    app.pending_revision = None
+    assert app._open_saved_unapproved_filename(path)
+    _complete(app)
+    candidate = app.pending_revision
+    assert candidate['design'] == revised
+    assert candidate['previousDraft']['design'] == original
+    assert candidate['previousDraft']['v11Run'] == pointer
+    app.undo_unapproved_draft()
+    _complete(app)
+    assert app.pending_revision['design'] == original
+    assert app.pending_revision['v11Run'] == pointer
+    assert 'previousDraft' not in app.pending_revision
+    assert app.history.head()['revisionId'] == head['revisionId']
 
 
 def test_unapproved_revision_round_trip_keeps_diff_and_base_head(studio, monkeypatch):
