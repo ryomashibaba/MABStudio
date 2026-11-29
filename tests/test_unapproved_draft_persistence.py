@@ -37,6 +37,28 @@ def test_unapproved_package_round_trip_and_tamper_hold(tmp_path):
     assert metadata['sourceSha256'] == scene['sourceSha256']
     assert metadata['geometrySha256'] == scene['geometrySha256']
 
+
+def test_v11_run_pointer_survives_unapproved_package_round_trip(tmp_path):
+    design = example_library()
+    scene = _scene(design)
+    run = tmp_path / 'v11-run'
+    run.mkdir()
+    report = run / 'RUN_REPORT.json'
+    report.write_text('{"sourceVerified":true}', encoding='utf-8')
+    pointer = {'directory': str(run),
+               'reportSha256': __import__('hashlib').sha256(report.read_bytes()).hexdigest()}
+    saved = save_unapproved_draft(
+        tmp_path / 'v11-unapproved.json', design,
+        _metadata(v11Run=pointer), scene['sourceSha256'], scene['geometrySha256'],
+        lambda _: scene)
+    _, metadata = read_unapproved_draft(saved)
+    assert metadata['v11Run'] == pointer
+    with pytest.raises(core.StudioError, match='V11実行元'):
+        save_unapproved_draft(
+            tmp_path / 'invalid-v11-unapproved.json', design,
+            _metadata(v11Run={'directory': 'relative', 'reportSha256': 'f' * 64}),
+            scene['sourceSha256'], scene['geometrySha256'], lambda _: scene)
+
     package = json.loads(saved.read_text(encoding='utf-8'))
     package['design']['title'] = 'edited'
     saved.write_text(json.dumps(package), encoding='utf-8')
@@ -85,6 +107,44 @@ def test_gui_saves_and_reopens_as_unapproved_without_history_write(studio, monke
     assert app.pending_revision['scene']['geometrySha256'] == scene['geometrySha256']
     assert app.history.head()['revisionId'] == head_before['revisionId']
     assert sorted(p.name for p in (app.manager.root / 'projects' / 'revisions').glob('*.json')) == revisions_before
+
+
+def test_saved_v11_draft_keeps_private_revision_origin_and_holds_changed_report(
+        studio, monkeypatch, tmp_path):
+    app, _ = studio
+    monkeypatch.setattr(studio_main.messagebox, 'showinfo', lambda *a, **k: None)
+    monkeypatch.setattr(studio_main.messagebox, 'showerror', lambda *a, **k: None)
+    design = copy.deepcopy(example_library())
+    scene = _scene(design)
+    monkeypatch.setattr(studio_main, 'run_bridge', lambda _, d: _scene(d))
+    head = app.history.head()
+    run_dir = tmp_path / 'owned-run'
+    run_dir.mkdir()
+    report = run_dir / 'RUN_REPORT.json'
+    report.write_text('{"sourceVerified":true}', encoding='utf-8')
+    pointer = {'directory': str(run_dir),
+               'reportSha256': __import__('hashlib').sha256(report.read_bytes()).hexdigest()}
+    app._hold_generated_candidate(design, scene, 'V11_R125_STUDIO', 'qwen3:14b',
+                                  head['revisionId'])
+    app.pending_revision['v11Run'] = pointer
+    app.export_draft_source()
+    _complete(app)
+    path = next((app.manager.root / 'unapproved-drafts').glob('*.json'))
+    _, metadata = read_unapproved_draft(path)
+    assert metadata['origin'] == 'v11-external'
+    assert metadata['v11Run'] == pointer
+    app.pending_revision = None
+    assert app._open_saved_unapproved_filename(path)
+    _complete(app)
+    assert app.pending_revision is not None, app.status.get()
+    assert app.pending_revision['v11Run'] == pointer
+    assert app.pending_revision['provider'] == 'V11_R125_STUDIO'
+
+    report.write_text('{"sourceVerified":false}', encoding='utf-8')
+    app.pending_revision = None
+    app._open_saved_unapproved_filename(path)
+    _complete(app)
+    assert app.pending_revision is None
 
 
 def test_unapproved_revision_round_trip_keeps_diff_and_base_head(studio, monkeypatch):

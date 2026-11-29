@@ -1065,6 +1065,15 @@ class Studio(tk.Tk):
             if (scene['sourceSha256'] != metadata['sourceSha256']
                     or scene['geometrySha256'] != metadata['geometrySha256']):
                 raise StudioError('SOURCEまたはgeometryのSHAが保存時と異なります。復元をHOLDしました')
+            v11_run = metadata.get('v11Run')
+            if v11_run is not None:
+                run_dir = Path(v11_run['directory'])
+                report_path = run_dir / 'RUN_REPORT.json'
+                if (run_dir.is_symlink() or not run_dir.is_dir()
+                        or report_path.is_symlink() or not report_path.is_file()
+                        or __import__('hashlib').sha256(report_path.read_bytes()).hexdigest()
+                        != v11_run['reportSha256']):
+                    raise StudioError('V11実行レポートが保存後に欠損または変更されました。改訂をHOLDしました')
             if metadata['draftKind'] == 'revision':
                 if (head is None or metadata.get('parentId') != head_id
                         or metadata.get('parentGeometrySha256') != head['geometrySha256']):
@@ -1083,6 +1092,8 @@ class Studio(tk.Tk):
                 'savedDraftSourceSha': metadata['sourceSha256'],
                 'editScope': copy.deepcopy(metadata.get('editScope')),
             }
+            if metadata.get('v11Run') is not None:
+                candidate['v11Run'] = copy.deepcopy(metadata['v11Run'])
             if kind == 'revision':
                 candidate['parentId'] = metadata['parentId']
                 candidate['parentGeometrySha256'] = metadata['parentGeometrySha256']
@@ -2542,8 +2553,7 @@ class Studio(tk.Tk):
         edit_scope = normalize_edit_scope(copy.deepcopy(self.edit_scope or candidate.get('editScope')))
         scoped_instruction = self._scope_revision_instruction(instruction, edit_scope)
         original, original_scene = candidate['design'], candidate['scene']
-        use_v11_revision = (candidate.get('provider') == 'V11_R125_STUDIO' and
-                            isinstance(candidate.get('v11Run'), dict))
+        use_v11_revision = isinstance(candidate.get('v11Run'), dict)
         if use_v11_revision and (provider != 'Ollama' or model != V11_STUDIO_MODEL):
             messagebox.showwarning('V11会話修正のモデル設定',
                 'V11会話修正は既存の承認・監視付き経路を使います。Ollama / qwen3:14b を選択してください。')
@@ -2975,7 +2985,8 @@ class Studio(tk.Tk):
         metadata = {
             'draftKind': draft.get('kind', 'new'),
             'origin': ('revision' if draft.get('kind') == 'revision' else
-                       'v11-external' if draft.get('provider') == 'V11_EXTERNAL_SOURCE' else
+                       'v11-external' if (draft.get('provider') == 'V11_EXTERNAL_SOURCE'
+                                          or isinstance(draft.get('v11Run'), dict)) else
                        'offline-sample' if draft.get('provider') == 'OFFLINE_SAMPLE' else 'new-ai'),
             'engineSha': draft['engineSha'],
             'expectedHead': draft.get('expectedHead'),
@@ -2984,6 +2995,11 @@ class Studio(tk.Tk):
             'provider': str(draft.get('provider', ''))[:80],
             'model': str(draft.get('model', ''))[:180],
         }
+        if isinstance(draft.get('v11Run'), dict):
+            metadata['v11Run'] = {
+                'directory': draft['v11Run'].get('directory'),
+                'reportSha256': draft['v11Run'].get('reportSha256'),
+            }
         if draft.get('kind') == 'revision':
             metadata['parentId'] = draft.get('parentId')
             metadata['parentGeometrySha256'] = draft.get('parentGeometrySha256')

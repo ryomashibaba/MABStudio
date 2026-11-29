@@ -18,6 +18,18 @@ def _canonical_sha256(value) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _validate_v11_run(value) -> dict:
+    """Keep only the private run pointer needed to revise a saved V11 draft."""
+    if not isinstance(value, dict):
+        raise StudioError('V11実行元情報が不正です')
+    directory = value.get('directory')
+    report_sha = value.get('reportSha256')
+    if (not isinstance(directory, str) or not directory or len(directory) > 2048
+            or not Path(directory).is_absolute() or not _HEX64.fullmatch(str(report_sha))):
+        raise StudioError('V11実行元情報が不正です')
+    return {'directory': directory, 'reportSha256': report_sha}
+
+
 def save_unapproved_draft(filename, design, metadata, source_sha: str,
                           geometry_sha: str, compile_with_mab) -> Path:
     """Save a verifiable review package outside RevisionStore history."""
@@ -52,6 +64,8 @@ def save_unapproved_draft(filename, design, metadata, source_sha: str,
     metadata = dict(metadata)
     if 'editScope' in metadata:
         metadata['editScope'] = normalize_edit_scope(metadata['editScope'])
+    if 'v11Run' in metadata:
+        metadata['v11Run'] = _validate_v11_run(metadata['v11Run'])
     if (metadata['draftKind'] == 'revision') != (metadata['origin'] == 'revision'):
         raise StudioError('未承認案の種類と由来が一致しません')
     if metadata['draftKind'] == 'revision':
@@ -128,6 +142,8 @@ def read_unapproved_draft(filename) -> tuple[dict, dict]:
         raise StudioError('承認済み履歴HEAD情報が不整合です')
     if 'editScope' in metadata:
         metadata['editScope'] = normalize_edit_scope(metadata['editScope'])
+    if 'v11Run' in metadata:
+        metadata['v11Run'] = _validate_v11_run(metadata['v11Run'])
     if metadata['draftKind'] == 'revision':
         if (metadata.get('origin') != 'revision'
                 or not isinstance(metadata.get('parentId'), str)
