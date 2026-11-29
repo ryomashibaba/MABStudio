@@ -62,6 +62,31 @@ def test_bridge_contract_and_rejection(tmp_path):
         core.run_bridge(engine, {'schema':'unsafe'})
 
 
+def test_compile_permissions_match_actual_io_paths(tmp_path, monkeypatch):
+    # Exercise the real subprocess argument assembly without needing a model,
+    # real Node or a particular Windows TEMP alias on the test host.
+    engine = fake_engine(tmp_path / 'engine')
+    monkeypatch.setattr(core, '_source_sha256', lambda *_: 'test')
+    monkeypatch.setattr(core, 'node_binary', lambda: 'node')
+    seen = []
+    def capture(args, **kwargs):
+        inp, out = map(Path, args[-2:])
+        assert inp.is_absolute() and inp == inp.resolve()
+        assert out.is_absolute() and out == out.resolve()
+        assert Path(kwargs['cwd']) == inp.parent == out.parent
+        assert '--allow-fs-read=' + str(inp) in args
+        assert '--allow-fs-write=' + str(out) in args
+        assert sum(a.startswith('--allow-fs-read=') for a in args) == 3
+        assert sum(a.startswith('--allow-fs-write=') for a in args) == 1
+        assert '--permission' in args
+        seen.append(True)
+        raise core.subprocess.TimeoutExpired(args, kwargs['timeout'])
+    monkeypatch.setattr(core.subprocess, 'run', capture)
+    with pytest.raises(core.StudioError):
+        core.run_bridge(engine, {'schema': 'test'})
+    assert seen == [True]
+
+
 def test_safe_archive(tmp_path):
     core._safe_extract_zip(archive_engine(),tmp_path)
     assert (tmp_path/core.ENGINE_FILE).is_file()
