@@ -99,4 +99,3 @@ def test_nonidle_and_bad_layout_leave_selection_unchanged(tmp_path):
     work.mkdir()
     _source_files(work, bad=True)
     assert not verify_candidate_layout(work, sha)
-
