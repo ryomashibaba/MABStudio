@@ -13,3 +13,22 @@ def fake_engine_approval(monkeypatch, request):
     digest = hashlib.sha256(FAKE_MODULE.encode("utf-8")).hexdigest()
     monkeypatch.setattr(core, "APPROVED_B143_SOURCE_SHA256", digest)
     monkeypatch.setattr(core, "PINNED_SMOKE_GEOMETRY_SHA256", "geo")
+
+
+@pytest.fixture(autouse=True)
+def no_unhandled_modal_dialogs(monkeypatch):
+    """A missing dialog test double is a test failure, not a 35-minute hang.
+
+    Individual tests may still install their own dialog handlers to test
+    explicit approval and rejection. Never silently accept a confirmation.
+    """
+    from tkinter import messagebox
+    seen = []
+    def unexpected(*args, **kwargs):
+        seen.append(str(args[0]) if args else 'unexpected dialog')
+        return False
+    for name in ('showerror', 'showwarning', 'showinfo', 'askyesno',
+                 'askokcancel', 'askyesnocancel', 'askretrycancel', 'askquestion'):
+        monkeypatch.setattr(messagebox, name, unexpected)
+    yield
+    assert not seen, 'Unexpected modal dialog(s): ' + ', '.join(seen)

@@ -47,6 +47,10 @@ def studio(tmp_path,monkeypatch):
     monkeypatch.setattr(studio_main,'ask_llm',lambda *a,**kw:copy.deepcopy(revised))
     monkeypatch.setattr(studio_main,'verify_loaded_model', lambda provider,model: {'loaded': True, 'inferenceModel': model})
     root=studio_main.Studio()
+    # This shared fixture exercises the pre-existing direct-LLM draft
+    # and revision contracts with a test double. The separate V11 tests
+    # exercise the actual new-building route, not this legacy mode.
+    root.prompt_mode.set('revise')
     root.model.set('fixture-model')
     root._display_design(orig,scenes[orig['title']],'OFFLINE_SAMPLE','','original')
     try:

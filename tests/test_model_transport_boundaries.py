@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import socket
 import threading
 import time
 
@@ -127,3 +128,25 @@ def test_nonstream_content_length_truncation_fails_closed():
         with pytest.raises(core.ModelTransportError, match='途中で切断'):
             core._model_response(url + '/api/chat', {'stream': False}, 3)
         assert len(requests) == 1
+
+
+def test_request_watcher_owns_interrupt_handle_until_response_finishes():
+    # Model urllib's ownership transfer/close without a model, and check
+    # the same connection is interrupted even after the original is closed.
+    first, peer = socket.socketpair()
+    watcher = core._ModelRequestWatch(None)
+    try:
+        watcher.track(first)
+        handle = watcher._sock
+        assert handle is not first and handle.fileno() >= 0
+        watcher.track(first)
+        assert watcher._sock is handle
+        first.close()
+        peer.settimeout(1)
+        watcher._interrupt(handle)
+        assert peer.recv(1) == b''
+    finally:
+        watcher.stop()
+        first.close()
+        peer.close()
+    assert handle.fileno() == -1

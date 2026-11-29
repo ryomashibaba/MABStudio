@@ -91,6 +91,7 @@ def _child_env(*, private_module: Path, strata_repo: Path) -> dict[str, str]:
     if not python.is_file() or not ollama.is_file() or not private_module.is_file() or not strata_repo.is_dir():
         raise V11GenerationError('RUNTIME_PATH_TYPE_INVALID')
     env = os.environ.copy()
+    env.pop('MAB_R125_STUDIO_NEW_APPROVAL', None)
     env.update({
         'MAB_HEAD': V11_HEAD,
         'MAB_PYTHON_EXE': str(python.resolve()),

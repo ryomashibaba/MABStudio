@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -12,6 +13,26 @@ from app.v11_studio_generation import (
     validate_source_ready_receipt, _studio_new_approval,
 )
 from app.examples import example_library
+
+
+@pytest.fixture(autouse=True)
+def isolated_v11_test_paths(tmp_path, monkeypatch):
+    # The POST-free CLI runs the actual pinned public source checkout.
+    # No real PRIVATE verifier, Ollama installation, or user history is
+    # needed to verify preparation and mocked execution orchestration.
+    import app.v11_studio_generation as bridge
+    import sys
+    checkout = Path(os.environ.get('MAB_TEST_V11_REPO') or default_v11_repo())
+    local = tmp_path / 'local'
+    monkeypatch.setenv('LOCALAPPDATA', str(local))
+    monkeypatch.delenv('MAB_R125_STUDIO_NEW_APPROVAL', raising=False)
+    monkeypatch.setattr(bridge, 'default_v11_repo', lambda: checkout)
+    monkeypatch.setattr(sys.modules[__name__], 'default_v11_repo', lambda: checkout)
+    for file in (local / 'Programs/Python/Python313/python.exe',
+                 local / 'Programs/Ollama/ollama.exe', default_private_module()):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+    default_strata_repo().mkdir(parents=True)
 
 
 def test_exact_head_post_free_studio_request_preparation():

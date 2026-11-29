@@ -83,6 +83,8 @@ class _ModelRequestWatch:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._sock = None
+        self._tracked_socket = None
+        self._owns_socket = False
         self.reason = None
         self._thread = None
 
@@ -95,11 +97,22 @@ class _ModelRequestWatch:
                 pass
 
     def track(self, sock):
+        # urllib may close its original socket after transferring the
+        # HTTPResponse file object. Keep a separate handle to this same
+        # connection until the request is finished, including on Windows.
         with self._lock:
-            self._sock = sock
+            if sock is not self._tracked_socket:
+                owned = isinstance(sock, socket.socket)
+                handle = sock.dup() if owned else sock
+                if self._owns_socket:
+                    self._sock.close()
+                self._tracked_socket = sock
+                self._sock = handle
+                self._owns_socket = owned
+            handle = self._sock
             interrupted = self.reason is not None
         if interrupted:
-            self._interrupt(sock)
+            self._interrupt(handle)
 
     def start(self):
         if self.cancel_event is None and self.deadline is None:
@@ -132,6 +145,12 @@ class _ModelRequestWatch:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=0.3)
+        with self._lock:
+            if self._owns_socket:
+                self._sock.close()
+            self._sock = None
+            self._tracked_socket = None
+            self._owns_socket = False
 
 
 LOCAL_HTTP = urllib.request.build_opener(
@@ -363,7 +382,12 @@ def _safe_extract_zip(zbytes: bytes, target: Path, expected_commit: str | None =
         files = [x for x in items if not x.is_dir()]
         if not files:
             raise StudioError("空のアーカイブです")
-        roots = {x.filename.split("/")[0] for x in files}
+        # ZipInfo.filename normalizes Windows separators (and can truncate
+        # NUL). Validate the original name before any path interpretation.
+        if any("\\" in x.orig_filename or "\x00" in x.orig_filename
+               or x.orig_filename != x.filename for x in items):
+            raise StudioError("ZIPにWindows非互換パスがあります")
+        roots = {x.orig_filename.split("/")[0] for x in files}
         if len(roots) != 1:
             raise StudioError("GitHubアーカイブのルートが異常です")
         root_name = next(iter(roots))
@@ -378,7 +402,7 @@ def _safe_extract_zip(zbytes: bytes, target: Path, expected_commit: str | None =
         seen = set()
         for member in items:
             # ZIP entries must be portable to Windows, even during Linux tests.
-            name = member.filename
+            name = member.orig_filename
             if "\\" in name or name.startswith("/") or name.startswith("//"):
                 raise StudioError("ZIPにWindows非互換パスがあります")
             parts = name.rstrip("/").split("/")

@@ -40,11 +40,23 @@ jobs:
           $sha = (Get-FileHash $source -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($sha -ne '537aa9e4a2b4e027f16179ef7a306b604ca4d850713d6de23940667ed2348e16') { throw 'B143_SOURCE_HASH_MISMATCH' }
           "MAB_B143_VERIFIED_ENGINE=$engine" >> $env:GITHUB_ENV
+      - name: Prepare exact public V11 source for POST-free tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $checkout = Join-Path $env:RUNNER_TEMP 'mab-v11-post-free'
+          git init $checkout
+          if ($LASTEXITCODE -ne 0) { throw 'V11_TEST_INIT_FAILED' }
+          git -C $checkout fetch --no-tags --depth=1 https://github.com/ryomashibaba/MinecraftAIBuilder.git 515a8f7dcad32f587c9ce761ac1d8ceb7714c224
+          if ($LASTEXITCODE -ne 0) { throw 'V11_TEST_FETCH_FAILED' }
+          git -C $checkout switch -c research/r125-studio-revision-v412-20261128 FETCH_HEAD
+          if ($LASTEXITCODE -ne 0 -or (git -C $checkout rev-parse HEAD) -ne '515a8f7dcad32f587c9ce761ac1d8ceb7714c224') { throw 'V11_TEST_HEAD_MISMATCH' }
+          "MAB_TEST_V11_REPO=$checkout" >> $env:GITHUB_ENV
       - name: Unit tests including the real pinned B143
         shell: pwsh
         run: |
           python -m pip install pytest
-          python -m pytest -q -rs
+          python -m pytest -vv -rs -o faulthandler_timeout=30
       - name: Node read-only command allowlist offline test
         shell: pwsh
         run: |
