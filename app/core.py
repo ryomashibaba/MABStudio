@@ -371,13 +371,16 @@ def run_bridge(engine: Path, design: dict, timeout: int = 60) -> dict:
     """The Node bridge imports the *actual installed MAB module*, never a copy."""
     _source_sha256(engine)
     with tempfile.TemporaryDirectory(prefix="mab-studio-compile-") as d:
-        tmp = Path(d)
+        # Use the same canonical file names for the Node permission allowlist
+        # and actual IO. Windows TEMP may use an 8.3 alias (RUNNER~1); granting
+        # the resolved long path but opening the alias can be denied by Node.
+        tmp = Path(d).resolve(strict=True)
         inp = tmp / "design.json"
         out = tmp / "scene.json"
         inp.write_text(json.dumps(design, ensure_ascii=False), encoding="utf-8")
         args = _sandbox_node_args(node_binary(), engine, inp, out) + ["compile", str(engine.resolve()), str(inp), str(out)]
         try:
-            r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=d)
+            r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=str(tmp))
         except subprocess.TimeoutExpired as e:
             raise StudioError("MAB SOURCE検証が時間切れになりました") from e
         if r.returncode:
