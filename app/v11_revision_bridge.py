@@ -66,7 +66,8 @@ def _safe_scene(scene):
 
 def generate_revision_draft(*, base_run: Path, current_scene: dict, instruction: str,
                             output_dir: Path, engine: Path, head: str,
-                            invoke, cancelled=lambda: False, compile_source=run_bridge):
+                            invoke, expected_report_sha256: str,
+                            cancelled=lambda: False, compile_source=run_bridge):
     """Return (design, scene) for the existing unapproved revision preview.
 
     invoke(argv) must be the existing trusted owned-worker CLI adapter, return
@@ -86,12 +87,20 @@ def generate_revision_draft(*, base_run: Path, current_scene: dict, instruction:
              and base_run.resolve() not in output_dir.resolve().parents,
              'V11_REVISION_OUTPUT_MUST_BE_NEW')
     _require(_safe_scene(current_scene), 'V11_REVISION_CURRENT_SOURCE_INVALID')
-    report = _json(base_run / 'RUN_REPORT.json')
+    report_path = base_run / 'RUN_REPORT.json'
+    report_raw = _read(report_path)
+    _require(_hash_valid(expected_report_sha256) and _sha(report_raw) == expected_report_sha256,
+             'V11_REVISION_BASE_REPORT_CHANGED')
+    try:
+        report = json.loads(report_raw.decode('utf-8'))
+    except (UnicodeError, ValueError) as exc:
+        raise StudioError('V11_REVISION_JSON_INVALID') from exc
+    _require(isinstance(report, dict), 'V11_REVISION_JSON_INVALID')
     keys = ('sourceSha256', 'geometrySha256')
     _require(report.get('sourceVerified') is True and report.get('model') == MODEL
              and all(report.get(k) == current_scene[k] for k in keys),
              'V11_REVISION_BASE_SOURCE_MISMATCH')
-    base_design = read_external_b143_source(base_run / 'B143_SOURCE_REVIEW_ONLY.json')
+    base_design = read_external_b143_source(base_run / 'B143_SOURCE_REVIEW_ONLY.json', allow_v11_shapes=True)
     base_scene = compile_source(engine, base_design)
     _require(_safe_scene(base_scene) and all(base_scene[k] == current_scene[k] for k in keys),
              'V11_REVISION_BASE_REPLAY_MISMATCH')
@@ -124,7 +133,8 @@ def generate_revision_draft(*, base_run: Path, current_scene: dict, instruction:
              and 'sourceDiagnosisSha256' in prepared and prepared['sourceDiagnosisSha256'] is None,
              'V11_REVISION_PREPARE_MISMATCH')
     _require(not cancelled(), 'V11_REVISION_CANCELLED')
-    _require(_read(plan_path) == plan_bytes and _read(base_run / 'MODEL_RESPONSE_ORIGINAL.txt') == original,
+    _require(_read(report_path) == report_raw and _read(plan_path) == plan_bytes
+             and _read(base_run / 'MODEL_RESPONSE_ORIGINAL.txt') == original,
              'V11_REVISION_BASE_CHANGED')
     receipt = invoke(['--studio-revision-bounded', prepared['requestSha256'], *args])
     _require(not cancelled(), 'V11_REVISION_CANCELLED')
@@ -139,6 +149,10 @@ def generate_revision_draft(*, base_run: Path, current_scene: dict, instruction:
                      'unloadConfirmed', 'ownedServiceStopConfirmed', 'monitorStopConfirmed', 'projectLockReleased'))
              and all(type(receipt.get(k)) is int and receipt[k] == v for k, v in
                      (('modelPostCount', 1), ('automaticRetries', 0), ('worldContacts', 0), ('worldWrites', 0)))
+             and receipt.get('resourceMode') == 'BOUNDED_REAL_REQUEST_TRIAL'
+             and receipt.get('resourceSafetyCertified') is False
+             and receipt.get('inferenceMemoryPeakCalibrated') is False
+             and _hash_valid(receipt.get('resourceEvidenceSha256'))
              and receipt.get('artStatus') == 'NOT_REVIEWED'
              and receipt.get('constructionApproved') is False and receipt.get('executionAllowed') is False
              and receipt.get('BuildPlan') == {'operations': []}
@@ -158,10 +172,11 @@ def generate_revision_draft(*, base_run: Path, current_scene: dict, instruction:
              and _sha(_read(output_dir / 'REQUEST_ORIGINAL.txt')) == brief_sha,
              'V11_REVISION_SAVED_PROVENANCE_MISMATCH')
     _require(_read(output_dir / 'REVISION_BASE_PLAN.json') == plan_bytes
+             and _read(report_path) == report_raw
              and _read(plan_path) == plan_bytes
              and _read(base_run / 'MODEL_RESPONSE_ORIGINAL.txt') == original,
              'V11_REVISION_BASE_CHANGED')
-    design = read_external_b143_source(output_dir / 'B143_SOURCE_REVIEW_ONLY.json')
+    design = read_external_b143_source(output_dir / 'B143_SOURCE_REVIEW_ONLY.json', allow_v11_shapes=True)
     scene = compile_source(engine, design)
     _require(_safe_scene(scene) and all(scene[k] == receipt[k] for k in keys),
              'V11_REVISION_SOURCE_REPLAY_MISMATCH')

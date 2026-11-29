@@ -68,12 +68,15 @@ def test_revision_bridge_preserves_base_and_checks_receipt(tmp_path):
             'ownedServiceStopConfirmed': True, 'monitorStopConfirmed': True, 'projectLockReleased': not bad,
             'automaticRetries': 0, 'worldContacts': 0, 'worldWrites': 0, 'artStatus': 'NOT_REVIEWED',
             'constructionApproved': False, 'executionAllowed': False, 'BuildPlan': {'operations': []},
+            'resourceMode': 'BOUNDED_REAL_REQUEST_TRIAL', 'resourceSafetyCertified': False,
+            'inferenceMemoryPeakCalibrated': False, 'resourceEvidenceSha256': '2' * 64,
             'gates': ['BLOCKED'] * 9, 'sourceSha256': new_source, 'geometrySha256': new_geometry,
             'runPath': str(out)}
     def compile_source(engine, doc):
         return current if doc['title'] == 'base' else scene(new_source, new_geometry)
     kwargs = dict(base_run=base, current_scene=current, instruction=instruction, output_dir=out,
-                  engine=Path('unused'), head=head, invoke=invoke, compile_source=compile_source)
+                  engine=Path('unused'), head=head, invoke=invoke, compile_source=compile_source,
+                  expected_report_sha256=sha((base / 'RUN_REPORT.json').read_bytes()))
     draft, result = generate_revision_draft(**kwargs)
     assert draft['title'] == 'revised'
     assert result['geometrySha256'] == new_geometry
@@ -90,6 +93,10 @@ def test_revision_bridge_preserves_base_and_checks_receipt(tmp_path):
         generate_revision_draft(**kwargs, cancelled=lambda: True)
     assert len(calls) == 4
     assert not out.exists()
+    (base / 'RUN_REPORT.json').write_bytes((base / 'RUN_REPORT.json').read_bytes() + b' ')
+    with pytest.raises(StudioError, match='BASE_REPORT_CHANGED'):
+        generate_revision_draft(**kwargs)
+    assert len(calls) == 4
 
 
 def test_v11_unapproved_studio_revision_uses_owned_bridge_and_updates_provenance(monkeypatch, tmp_path):
@@ -98,7 +105,8 @@ def test_v11_unapproved_studio_revision_uses_owned_bridge_and_updates_provenance
     original = example_library()
     revised = copy.deepcopy(original)
     revised['elements'][0]['material'] = 'oak_planks'
-    old_run = {'directory': str(tmp_path / 'old'), 'sourceSha256': 'b' * 64}
+    old_run = {'directory': str(tmp_path / 'old'), 'sourceSha256': 'b' * 64,
+               'reportSha256': '3' * 64}
     new_dir = tmp_path / 'new-run'
     new_dir.mkdir()
     prompt = '入口を保ち、室内の採光を改善してください。'
@@ -143,6 +151,7 @@ def test_v11_unapproved_studio_revision_uses_owned_bridge_and_updates_provenance
 
     assert bridge_calls[0]['base_run'] == Path(old_run['directory'])
     assert bridge_calls[0]['head'] == V11_HEAD
+    assert bridge_calls[0]['expected_report_sha256'] == old_run['reportSha256']
     assert candidate['design'] == revised
     assert candidate['v11Run']['directory'] == str(new_dir)
     assert candidate['v11Run']['provenance']['basePlanSha256'] == 'f' * 64

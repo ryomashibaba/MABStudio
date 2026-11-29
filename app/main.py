@@ -2576,6 +2576,10 @@ class Studio(tk.Tk):
         scoped_instruction = self._scope_revision_instruction(instruction, edit_scope)
         original, original_scene = candidate['design'], candidate['scene']
         use_v11_revision = isinstance(candidate.get('v11Run'), dict)
+        if not use_v11_revision and candidate.get('provider') == 'V11_R125_STUDIO':
+            messagebox.showwarning('V11実行元の確認',
+                'この保存案には旧形式のためV11実行元がありません。元の真正V11実行結果を読み込んでから修正してください。')
+            return
         if use_v11_revision and (provider != 'Ollama' or model != V11_STUDIO_MODEL):
             messagebox.showwarning('V11会話修正のモデル設定',
                 'V11会話修正は既存の承認・監視付き経路を使います。Ollama / qwen3:14b を選択してください。')
@@ -2590,6 +2594,7 @@ class Studio(tk.Tk):
                     on_execution_start=lambda: self._wait_for_v11_dispatch(cancel_event))
                 revised, scene = generate_v11_revision_draft(
                     base_run=base_run, current_scene=original_scene,
+                    expected_report_sha256=candidate['v11Run'].get('reportSha256'),
                     instruction=scoped_instruction, output_dir=output_dir,
                     engine=engine, head=V11_STUDIO_HEAD, invoke=invoke,
                     cancelled=cancel_event.is_set)
