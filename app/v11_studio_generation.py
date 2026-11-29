@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import uuid
 
-V11_HEAD = '6458e837055d6a58c1af3df3f01e77a3a67dba16'
+V11_HEAD = '2945f2a8d8eb1620882d35db71c6cbaffb5da4d7'
 V11_BRANCH = 'research/r125-studio-revision-v412-20261128'
 MODEL = 'qwen3:14b'
 MODEL_DIGEST = 'bdbd181c33f2ed1b31c972991882db3cf4d192569092138a7d29e973cd9debe8'
