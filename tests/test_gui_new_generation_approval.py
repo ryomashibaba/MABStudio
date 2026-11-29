@@ -183,6 +183,7 @@ def test_first_ever_building_is_viewable_and_not_saved_until_approval(tmp_path,m
     monkeypatch.setattr(studio_main, 'run_bridge',lambda _,d:_scene(d))
     app=studio_main.Studio()
     app.prompt_mode.set('revise')  # explicit legacy test-double draft path
+    app.prompt.insert('1.0', '初回の建築を作成してください')
     app.model.set('mock-loaded-model')
     try:
         assert app.scene is None

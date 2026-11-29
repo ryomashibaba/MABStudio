@@ -57,11 +57,55 @@ class _RefuseModelRedirect(urllib.request.HTTPRedirectHandler):
 _MODEL_REQUEST_STATE = threading.local()
 
 
+class _InterruptibleModelSocket(socket.socket):
+    """Poll cancellation at the raw socket boundary, before buffered reads.
+
+    Windows timed socket reads need not wake promptly on a cross-thread
+    shutdown. A short *raw* timeout is consumed here, never passed to
+    SocketIO/HTTPResponse until the real idle/total deadline has elapsed.
+    """
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        watcher = self._model_watcher
+        idle = self.gettimeout()
+        if idle is not None and idle <= 0:
+            return super().recv_into(buffer, nbytes, flags)
+        deadline = None if idle is None else time.monotonic() + idle
+        try:
+            while True:
+                watcher.assert_not_interrupted()
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    raise socket.timeout('model idle timeout')
+                wait = 0.10 if remaining is None else min(0.10, remaining)
+                if watcher.deadline is not None:
+                    total_remaining = watcher.deadline - time.monotonic()
+                    if total_remaining <= 0:
+                        raise ModelTransportError('ローカルAI生成が総時間上限を超えました')
+                    wait = min(wait, total_remaining)
+                self.settimeout(wait)
+                try:
+                    return super().recv_into(buffer, nbytes, flags)
+                except socket.timeout:
+                    continue
+        finally:
+            self.settimeout(idle)
+
+
 class _TrackedModelConnection(http.client.HTTPConnection):
     def connect(self):
         super().connect()
         watcher = getattr(_MODEL_REQUEST_STATE, 'watcher', None)
         if watcher is not None:
+            old = self.sock
+            idle = old.gettimeout()
+            handle = old.detach()
+            try:
+                self.sock = _InterruptibleModelSocket(old.family, old.type, old.proto, fileno=handle)
+            except BaseException:
+                socket.close(handle)
+                raise
+            self.sock._model_watcher = watcher
+            self.sock.settimeout(idle)
             watcher.track(self.sock)
 
 

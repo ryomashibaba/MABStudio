@@ -123,6 +123,11 @@ def mcworld_zip(tmp_path, files=None):
     source.update(files or {})
     with zipfile.ZipFile(path,'w',compression=zipfile.ZIP_DEFLATED) as z:
         for filename, data in source.items(): z.writestr(filename,data)
+    raw = path.read_bytes()
+    for name in source:
+        if '\\' in name:
+            raw = raw.replace(name.replace('\\','/').encode(), name.encode())
+    path.write_bytes(raw)
     return path
 
 

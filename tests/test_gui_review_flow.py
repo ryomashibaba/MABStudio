@@ -51,6 +51,8 @@ def studio(tmp_path,monkeypatch):
     # and revision contracts with a test double. The separate V11 tests
     # exercise the actual new-building route, not this legacy mode.
     root.prompt_mode.set('revise')
+    root.prompt.delete('1.0', 'end')
+    root.prompt.insert('1.0', 'テスト用の建築設計と修正を実行する')
     root.model.set('fixture-model')
     root._display_design(orig,scenes[orig['title']],'OFFLINE_SAMPLE','','original')
     try:

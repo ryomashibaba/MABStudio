@@ -26,4 +26,11 @@ async function main() {
   fs.writeFileSync(output, JSON.stringify(scene), {encoding: 'utf8', flag: 'wx'});
   process.stdout.write(JSON.stringify({ok:true,sourceSha256:scene.sourceSha256,voxels:scene.primitives.length}) + '\n');
 }
-main().catch(e => {process.stderr.write(String(e?.message || e) + '\n');process.exitCode=1;});
+main().catch(e => {
+  const message=String(e?.message || e);
+  // Preserve the actual denied operation/path locally instead of collapsing
+  // a Windows Node permission regression into a generic compiler failure.
+  const detail=e?.code==='ERR_ACCESS_DENIED'?
+    ' ['+String(e.permission??'unknown')+' '+String(e.resource??'unknown')+']':'';
+  process.stderr.write(message+detail+'\n');process.exitCode=1;
+});

@@ -37,7 +37,16 @@ def make_archive(paths, sha="a"*40):
     with zipfile.ZipFile(mem, 'w') as z:
         for path, body in paths.items():
             z.writestr('MinecraftAIBuilder-'+sha+'/'+path, body)
-    return mem.getvalue()
+    # zipfile's Windows writer normalizes backslashes. Keep malformed raw
+    # names in both local and central headers so the test actually exercises
+    # the untrusted archive reader, not the writer's normalization.
+    raw = mem.getvalue()
+    for name in paths:
+        if '\\' in name:
+            normal = ('MinecraftAIBuilder-'+sha+'/'+name.replace('\\','/')).encode()
+            original = ('MinecraftAIBuilder-'+sha+'/'+name).encode()
+            raw = raw.replace(normal, original)
+    return raw
 
 
 def archive_engine(sha="a"*40):
