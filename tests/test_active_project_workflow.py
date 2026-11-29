@@ -91,6 +91,9 @@ def test_auto_reopen_existing_history_does_not_add_revision(studio,monkeypatch):
 def test_auto_reopen_refuses_corrupt_old_source_without_resetting_it(studio,monkeypatch):
     app,_=studio
     old=app.history.head()
+    # This is a headless/offline contract test. A modal warning would block
+    # Windows CI forever while still testing the same fail-closed behavior.
+    monkeypatch.setattr(studio_main.messagebox,'showwarning',lambda *args:None)
     source_file=app.history.folder/'revisions'/f'{old["revisionId"]}.json'
     source_file.write_text(source_file.read_text(encoding='utf-8').replace('"snapshotSha256"', '"badSnapshotHash"'), encoding='utf-8')
     app._invalidate_scene()
@@ -110,6 +113,7 @@ def test_unapproved_ai_draft_cannot_be_exported(studio,monkeypatch,tmp_path):
     notices=[]
     monkeypatch.setattr(studio_main.messagebox,'showwarning',lambda *args:notices.append(args))
     monkeypatch.setattr(studio_main.filedialog,'asksaveasfilename',lambda **kw:(_ for _ in ()).throw(AssertionError('must not open save dialog')))
+    app.prompt.insert('1.0','入口の庇と受付を見直してください')
     app.revise_design()
     _complete(app)
     assert app.pending_revision is not None
