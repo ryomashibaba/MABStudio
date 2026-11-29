@@ -28,6 +28,11 @@ REPO = "ryomashibaba/MinecraftAIBuilder"
 DEFAULT_BRANCH = "feature/b143-universal-llm-building-dsl"
 # Verified via GitHub metadata on 2026-11-17; this SHA is the known B143 contract.
 BASELINE_SHA = "b0295c2f5012877f57ae218ae791634794de7b52"
+# This is the already-reviewed V11 module, byte-identical to the current V11
+# frozen B143. Keep the legacy engine installed and explicitly selectable.
+V11_ENGINE_SHA = "24ea8056f66fec986f887056ffa3129f583aa990"
+V11_B143_SOURCE_SHA256 = "477c4306689d9fa62e91cefb30fa2ca877e934479f824585c5f71c7fdb56455d"
+PROJECT_ENGINE_SHAS = (BASELINE_SHA, V11_ENGINE_SHA)
 HEX40 = re.compile(r"^[a-f0-9]{40}$")
 ENGINE_FILE = "source/ai/b143-building-dsl.mjs"
 SCHEMA = "minecraftaibuilder-b143-building-dsl-v1"
@@ -191,12 +196,15 @@ def branch_sha(branch: str = DEFAULT_BRANCH) -> str:
     return sha
 
 
-def _source_sha256(engine: Path) -> str:
+def _source_sha256(engine: Path, expected_commit: str | None = None) -> str:
     source = engine / ENGINE_FILE
     if not source.is_file():
         raise StudioError("MAB B143エンジンが存在しません")
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
-    if digest != APPROVED_B143_SOURCE_SHA256:
+    allowed = ((V11_B143_SOURCE_SHA256,) if expected_commit == V11_ENGINE_SHA else
+               (APPROVED_B143_SOURCE_SHA256,) if expected_commit is not None else
+               (APPROVED_B143_SOURCE_SHA256, V11_B143_SOURCE_SHA256))
+    if digest not in allowed:
         raise StudioError("B143のコードが安全確認済み版と異なります。更新を保留します")
     return digest
 
@@ -406,6 +414,17 @@ def _download_reviewed_b143(sha: str) -> bytes:
     The commit AND content hash are pinned. This never tracks a moving branch or
     silently authorizes a newer MAB engine. Offline use works once installed.
     """
+    if sha == V11_ENGINE_SHA:
+        # Reuse the exact existing review compiler, never download a moving
+        # branch or alter the frozen V11 module. Explicit activation only.
+        module = Path(__file__).with_name("v11_review_compiler.mjs")
+        if module.is_symlink() or not module.is_file():
+            raise StudioError("固定V11 B143原本がありません")
+        with module.open("rb") as stream:
+            source = stream.read(MAX_PINNED_MODULE_BYTES + 1)
+        if len(source) > MAX_PINNED_MODULE_BYTES or hashlib.sha256(source).hexdigest() != V11_B143_SOURCE_SHA256:
+            raise StudioError("固定V11 B143原本のSHA-256が一致しません")
+        return source
     if sha != BASELINE_SHA:
         raise StudioError("新しいMABコミットはまだStudioの互換性・安全審査対象外です。導入を保留します")
     url = (f"https://raw.githubusercontent.com/{REPO}/{sha}/"
@@ -454,7 +473,7 @@ class EngineManager:
         evidence = json_read(engine / ".studio-evidence.json")
         if not isinstance(evidence, dict) or evidence.get("commit") != sha:
             raise StudioError("インストール証跡が不正です")
-        digest = _source_sha256(engine)
+        digest = _source_sha256(engine, sha)
         if digest != evidence.get("engineSha256"):
             raise StudioError("エンジンファイルの改変を検出しました")
 
@@ -485,6 +504,7 @@ class EngineManager:
                     _safe_extract_zip(archive, staging, expected_commit=sha)
                     provenance = {"installMethod": "EXPLICIT_ARCHIVE",
                                   "archiveSha256": hashlib.sha256(archive).hexdigest()}
+                _source_sha256(staging, sha)
                 evidence = compatibility_check(staging)
                 atomic_json(staging / ".studio-evidence.json", {"commit": sha,
                             **provenance,

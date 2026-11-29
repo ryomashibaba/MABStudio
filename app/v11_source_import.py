@@ -13,7 +13,7 @@ from app.core import SCHEMA, StudioError
 MAX_SOURCE_JSON_BYTES = 1024 * 1024
 
 
-def read_external_b143_source(filename: str | Path) -> dict:
+def read_external_b143_source(filename: str | Path, *, allow_v11_shapes: bool = False) -> dict:
     source = Path(filename)
     if source.suffix.lower() != '.json':
         raise StudioError('外部SOURCEはB143_DESIGN.jsonなどの.jsonを選んでください')
@@ -51,7 +51,7 @@ def read_external_b143_source(filename: str | Path) -> dict:
     # A newer V11 compiler supports repeat/staircase. Studio's frozen B143
     # does not. Reject explicitly rather than silently flattening/guessing.
     elements = design.get('elements')
-    if isinstance(elements, list) and any(
+    if not allow_v11_shapes and isinstance(elements, list) and any(
             isinstance(part, dict) and ('repeat' in part or part.get('shape') == 'staircase')
             for part in elements):
         raise StudioError('V11のrepeat/staircaseは固定B143に未対応です。'

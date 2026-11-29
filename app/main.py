@@ -15,7 +15,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from app.core import (
-    BASELINE_SHA, DEFAULT_BRANCH, EngineManager, StudioError, ModelCancelled,
+    BASELINE_SHA, V11_ENGINE_SHA, PROJECT_ENGINE_SHAS, DEFAULT_BRANCH, EngineManager, StudioError, ModelCancelled,
     ask_llm, branch_sha, compatibility_check, llm_models, unload_local_model, verify_loaded_model, run_bridge, atomic_json, expand_generated_canvas_bounds, node_binary
 )
 from app.preview import VoxelPreview
@@ -1051,7 +1051,7 @@ class Studio(tk.Tk):
         engine_sha = self.manager.active_sha
         def work():
             design, metadata = read_unapproved_draft(filename)
-            if engine_sha != BASELINE_SHA or metadata['engineSha'] != engine_sha:
+            if engine_sha not in PROJECT_ENGINE_SHAS or metadata['engineSha'] != engine_sha:
                 raise StudioError('保存時と現在の固定B143 SHAが異なります。復元をHOLDしました')
             head = self.history.head()
             head_id = head['revisionId'] if head else None
@@ -1892,7 +1892,7 @@ class Studio(tk.Tk):
             if report_path.is_symlink() or hashlib.sha256(report_path.read_bytes()).hexdigest() != ready[1]:
                 raise StudioError('V11実行レポートが監視後に変わりました。次回確認まで保留します')
             result = read_v11_run(
-                ready[0], load_design=read_external_b143_source,
+                ready[0], load_design=lambda p: read_external_b143_source(p, allow_v11_shapes=engine_sha == V11_ENGINE_SHA),
                 compile_design=lambda design: run_bridge(engine, design))
             if result['reportSha256'] != ready[1]:
                 raise StudioError('V11実行レポートが読み込み中に置き換わりました')
@@ -2024,7 +2024,7 @@ class Studio(tk.Tk):
             return
         engine_sha = self.manager.active_sha
         def work():
-            design = read_external_b143_source(filename)
+            design = read_external_b143_source(filename, allow_v11_shapes=engine_sha == V11_ENGINE_SHA)
             try:
                 scene = run_bridge(engine, design)
             except StudioError as exc:
@@ -2202,7 +2202,7 @@ class Studio(tk.Tk):
                 cancel_event=cancel_event,
                 on_execution_start=lambda: self._wait_for_v11_dispatch(cancel_event))
             result = read_v11_run(
-                run_dir, load_design=read_external_b143_source,
+                run_dir, load_design=lambda p: read_external_b143_source(p, allow_v11_shapes=engine_sha == V11_ENGINE_SHA),
                 compile_design=lambda design: run_bridge(engine, design),
                 expected_prompt=prompt, expected_model=model)
             report = result['report']
@@ -2904,7 +2904,7 @@ class Studio(tk.Tk):
         if draft is None or self.busy:
             return
         engine = self.manager.active_path
-        if engine is None or self.manager.active_sha != BASELINE_SHA:
+        if engine is None or self.manager.active_sha not in PROJECT_ENGINE_SHAS:
             messagebox.showwarning('固定B143未導入', '固定B143が一致しないため未承認案を保存できません。')
             return
         try:

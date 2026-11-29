@@ -5,7 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
-from app.core import BASELINE_SHA, StudioError, SCHEMA
+from app.core import BASELINE_SHA, PROJECT_ENGINE_SHAS, StudioError, SCHEMA
 from app.revisions import normalize_edit_scope
 
 UNAPPROVED_SCHEMA = 'mab-studio-unapproved-draft-v1'
@@ -38,7 +38,7 @@ def save_unapproved_draft(filename, design, metadata, source_sha: str,
         raise StudioError('未承認案の種類が不正です')
     if metadata['origin'] not in ('new-ai', 'v11-external', 'offline-sample', 'revision'):
         raise StudioError('未承認案の由来が不正です')
-    if metadata['engineSha'] != BASELINE_SHA:
+    if metadata['engineSha'] not in PROJECT_ENGINE_SHAS:
         raise StudioError('固定B143 SHAが一致しません')
     if (metadata['expectedHead'] is not None
             and (not isinstance(metadata['expectedHead'], str)
@@ -110,7 +110,7 @@ def read_unapproved_draft(filename) -> tuple[dict, dict]:
         raise StudioError('未承認案のSOURCEまたはメタデータが不正です')
     if metadata.get('designSha256') != _canonical_sha256(design):
         raise StudioError('SOURCEの内容改変を検出しました')
-    if metadata.get('engineSha') != BASELINE_SHA:
+    if metadata.get('engineSha') not in PROJECT_ENGINE_SHAS:
         raise StudioError('固定B143 SHAが一致しません。復元をHOLDしました')
     if (metadata.get('draftKind') not in ('new', 'revision')
             or metadata.get('origin') not in ('new-ai', 'v11-external', 'offline-sample', 'revision')
