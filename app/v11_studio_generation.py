@@ -13,7 +13,7 @@ from pathlib import Path
 import subprocess
 import uuid
 
-V11_HEAD = 'a8ee09f1148bba8306557c9da185ef005aff1f9f'
+V11_HEAD = 'b80853e58ddf05c948d89ebbd8b151adca943aca'
 V11_BRANCH = 'research/r125-v6-readonly-facade-diagnostic-20261111'
 MODEL = 'qwen3:14b'
 MODEL_DIGEST = 'bdbd181c33f2ed1b31c972991882db3cf4d192569092138a7d29e973cd9debe8'
