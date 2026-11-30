@@ -22,6 +22,7 @@ from app.preview import VoxelPreview
 from app.native_viewer import NativeViewerError, NativeVoxelPreview, native_dependencies_available
 from app.windows_dpi import enable_windows_dpi_awareness
 from app.preferences import read_local_choice, save_local_choice
+from app.model_catalog import read_model_catalog, describe_model
 from app.project_io import (export_verified_source, save_unapproved_draft,
                             read_unapproved_draft)
 from app.v11_source_import import read_external_b143_source
@@ -104,6 +105,9 @@ class Studio(tk.Tk):
         provider_saved, model_saved = read_local_choice(self.manager.root)
         self.llm_provider = tk.StringVar(value=provider_saved)
         self.model = tk.StringVar(value=model_saved)
+        self._model_catalog = {}
+        self._model_catalog_provider = None
+        self.model_details = tk.StringVar(value=describe_model(provider_saved, model_saved, {}))
         self.branch = tk.StringVar(value=self.manager.state.get('tracked_branch', DEFAULT_BRANCH))
         self._make_ui()
         from app.studio_ui_refresh import apply_studio_ui_refresh
@@ -554,6 +558,9 @@ class Studio(tk.Tk):
         self.models_btn = ttk.Button(mrow, text='更新', command=self.refresh_models,
                                      style='Quiet.TButton')
         self.models_btn.grid(row=0, column=1)
+        ttk.Label(self._model_controls, textvariable=self.model_details,
+                  style='Muted.TLabel', wraplength=320).pack(anchor='w', pady=(0, 5))
+        self.model.trace_add('write', self._update_model_details)
         self.unload_btn = ttk.Button(self._model_controls, text='選択モデルをアンロード',
                                      command=self.unload_selected_model,
                                      style='Quiet.TButton')
@@ -1742,17 +1749,28 @@ class Studio(tk.Tk):
         # inference, or persist a user prompt as a side effect of choosing it.
         save_local_choice(self.manager.root,self.llm_provider.get(),self.model.get().strip())
 
+    def _update_model_details(self, *_):
+        provider = self.llm_provider.get()
+        catalog = self._model_catalog if provider == self._model_catalog_provider else {}
+        self.model_details.set(describe_model(provider, self.model.get().strip(), catalog))
+
     def _provider_changed(self):
+        self._model_catalog = {}
+        self._model_catalog_provider = None
         self.model.set('')
         self._remember_model_choice()
         self.refresh_models()
 
     def refresh_models(self):
         provider=self.llm_provider.get()
-        def done(names):
+        def done(catalog):
             if self.llm_provider.get()!=provider:
                 return  # provider changed during request, never cross-assign IDs
+            self._model_catalog = catalog
+            self._model_catalog_provider = provider
+            names = list(catalog)
             self.model_box['values']=names
+            self._update_model_details()
             chosen=self.model.get().strip()
             if names and not chosen:
                 self.model.set(names[0])
@@ -1760,8 +1778,8 @@ class Studio(tk.Tk):
             elif names and chosen not in names:
                 self.status.set('以前のモデル '+chosen[:45]+' が現在の一覧にありません。使うモデルを選び直してください。')
                 return
-            self.status.set(f'{provider}: {len(names)}件のモデルを取得。一覧には未ロードも含まれます。使用するモデルは先にロードしてください。')
-        self._start(provider+'のモデル一覧を取得中',lambda:llm_models(provider),done,quiet=True)
+            self.status.set(f'{provider}: {len(names)}件のモデルを取得。一覧には未ロードも含まれます。ファイル容量は必要RAM/VRAMではありません。')
+        self._start(provider+'のモデル一覧を取得中',lambda:read_model_catalog(provider),done,quiet=True)
 
     def unload_selected_model(self):
         # A click targets one exact loaded model, never every loaded model.
