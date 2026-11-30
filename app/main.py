@@ -29,6 +29,7 @@ from app.v11_watch import (newest_v11_ready_source, newest_v11_ready_run,
                            sync_v11_github_ready_source)
 from app.v11_versions import V11Versions, latest_v11_commit
 from app.v11_run_import import read_run as read_v11_run
+from app.generic_run_import import read_generic_run, RECEIPT_NAME as GENERIC_RECEIPT_NAME
 from app.v11_studio_generation import (MODEL as V11_STUDIO_MODEL,
                                        V11GenerationError,
                                        run_new_generation as run_v11_studio_generation)
@@ -2002,11 +2003,45 @@ class Studio(tk.Tk):
             messagebox.showwarning('固定B143未導入', '確認済みB143を導入してから読み込んでください。')
             return
         filename = filedialog.askopenfilename(
-            title='V11のB143設計またはTRUE_B143_PRODUCT JSONを選ぶ（未承認）',
+            title='B143 SOURCE または汎用生成の完了レシートを選ぶ（未承認）',
             filetypes=[('B143 SOURCE JSON', '*.json')])
         if not filename:
             return False
+        if Path(filename).name == GENERIC_RECEIPT_NAME:
+            return self._import_generic_run(Path(filename).parent)
         return self._import_v11_filename(filename)
+
+    def _import_generic_run(self, directory):
+        if self.busy or self.pending_revision is not None:
+            return False
+        engine = self.manager.active_path
+        if engine is None:
+            return False
+        try:
+            previous = self.history.head()
+            expected_head_id = previous['revisionId'] if previous else None
+        except (StudioError, OSError, ValueError) as exc:
+            messagebox.showerror('履歴保護', str(exc))
+            return False
+        if not self._confirm_replace_failed_generation():
+            return False
+        engine_sha = self.manager.active_sha
+
+        def work():
+            return read_generic_run(directory,
+                load_design=lambda p: read_external_b143_source(p, allow_v11_shapes=engine_sha == V11_ENGINE_SHA),
+                compile_design=lambda design: run_bridge(engine, design))
+
+        def done(result):
+            if self.manager.active_sha != engine_sha:
+                raise StudioError('B143が受入中に変わりました。汎用生成案は破棄しました')
+            self._hold_generated_candidate(result['design'], result['scene'],
+                'GENERIC_OWNED_REVIEW', result['report']['model'], expected_head_id)
+            self.caption.set('汎用生成結果 | B143合格 | 未承認・未保存')
+            self.status.set('完了レシート・原回答・SOURCEを照合し3D表示しました。'
+                            '未承認案を保存できます。汎用AI修正は未接続です。')
+        self._start('汎用生成の完了成果を固定B143で再検証', work, done)
+        return True
 
     def _import_v11_filename(self, filename, on_imported=None):
         if self.busy or self.pending_revision is not None:
@@ -2519,6 +2554,9 @@ class Studio(tk.Tk):
         """
         candidate = self.pending_revision
         if self.busy or candidate is None or candidate.get('kind') != 'new':
+            return
+        if candidate.get('provider') == 'GENERIC_OWNED_REVIEW':
+            messagebox.showinfo('汎用AI修正は未接続', 'この案は保存・再読込できます。汎用AI修正が接続されるまで、旧AI経路には送信しません。')
             return
         engine = self.manager.active_path
         instruction = self.prompt.get('1.0', 'end').strip()
