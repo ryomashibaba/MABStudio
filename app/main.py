@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from app.core import (
     BASELINE_SHA, V11_ENGINE_SHA, PROJECT_ENGINE_SHAS, DEFAULT_BRANCH, EngineManager, StudioError, ModelCancelled,
@@ -30,6 +30,7 @@ from app.v11_watch import (newest_v11_ready_source, newest_v11_ready_run,
 from app.v11_versions import V11Versions, latest_v11_commit
 from app.v11_run_import import read_run as read_v11_run
 from app.generic_run_import import read_generic_run, RECEIPT_NAME as GENERIC_RECEIPT_NAME
+from app.generic_generation import normalize_xyz, prepare_generic
 from app.v11_studio_generation import (MODEL as V11_STUDIO_MODEL,
                                        V11GenerationError,
                                        run_new_generation as run_v11_studio_generation)
@@ -586,6 +587,9 @@ class Studio(tk.Tk):
         self.generate_btn = ttk.Button(self._creation_actions, text='新しい建築を設計',
                                        command=self.generate, style='Primary.TButton')
         self.generate_btn.pack(fill='x', pady=(0, 3))
+        self.generic_prepare_btn = ttk.Button(self._creation_actions,
+            text='汎用設計を準備（XYZ指定・推論なし）', command=self.prepare_generic_design)
+        self.generic_prepare_btn.pack(fill='x', pady=(0, 3))
         self._creation_note = ttk.Label(self._creation_actions,
                   text='生成ボタンでローカルAIへ1回送信します。結果は未承認案として表示し、保存は別操作です。',
                   style='Muted.TLabel', wraplength=320)
@@ -1301,6 +1305,8 @@ class Studio(tk.Tk):
             state='normal' if can_undo_draft or can_undo_revision or can_restore_saved else 'disabled',
             text=('修正前の案に戻す' if can_undo_draft else
                   '修正案を取り消す' if can_undo_revision else '前に戻す'))
+        if hasattr(self, 'generic_prepare_btn'):
+            self.generic_prepare_btn.configure(state='normal' if ready and self.manager.active_path else 'disabled')
         self.import_v11_btn.configure(state='normal' if ready and self.manager.active_path else 'disabled')
         self.open_draft_btn.configure(state='normal' if ready and self.manager.active_path else 'disabled')
         self.load_btn.configure(state='normal' if ready else 'disabled')
@@ -2109,6 +2115,38 @@ class Studio(tk.Tk):
             note = ('SOURCEの建築範囲のみ自動補正（' + dimensions +
                     '）。要素を変えず固定B143で再検証済み。')
             return candidate, scene, note
+
+    def prepare_generic_design(self):
+        if self.busy or self.pending_revision is not None:
+            return
+        prompt = self.prompt.get('1.0', 'end').strip()
+        model = self.model.get().strip()
+        if self.llm_provider.get() != 'Ollama' or model != V11_STUDIO_MODEL:
+            messagebox.showwarning('汎用モデル', '現在の汎用実行候補はOllamaのqwen3:14bに対応しています。')
+            return
+        if not prompt:
+            messagebox.showwarning('入力不足', '作りたいものを入力してください。')
+            return
+        text = simpledialog.askstring('XYZ上限',
+            'X（幅）, Y（高さ）, Z（奥行）の上限を入力してください。\n現在の実装上限: 128, 96, 128',
+            initialvalue='128,96,128', parent=self)
+        if text is None:
+            return
+        try:
+            bounds = normalize_xyz(*text.split(','))
+        except (TypeError, ValueError):
+            messagebox.showwarning('XYZ入力', '8以上の整数を3つ入力してください。')
+            return
+        def work():
+            return prepare_generic(node_exe=node_binary(), prompt=prompt,
+                                   model=model, bounds=bounds)
+        def done(prepared):
+            self._generic_prepared_request = prepared
+            cap = prepared['effectiveBoundsLimit']
+            self.status.set(f'汎用要求準備完了（POST 0）: XYZ {cap["width"]}, {cap["height"]}, {cap["depth"]}。実行には新しい承認が必要です。')
+            messagebox.showinfo('汎用要求を準備しました',
+                'モデルへの送信はしていません。\n現在は汎用実行の承認接続待ちです。', parent=self)
+        self._start('汎用要求を準備中（推論なし）', work, done)
 
     def generate(self):
         if self.pending_revision is not None:
