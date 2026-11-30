@@ -80,11 +80,8 @@ def validate_prepared(prepared, *, prompt, model, bounds, out_dir, head,
     return prepared
 
 
-def prepare_generic(*, node_exe, prompt, model, bounds, environ=None,
-                    previous_design=None, previous_identity=None):
-    if (previous_design is None) != (previous_identity is None):
-        raise ValueError('Generic revision needs original and identity')
-    env = dict(os.environ if environ is None else environ)
+def _runtime_environment(environ):
+    env = dict(environ)
     # Explicit provisioned candidate, not a hardcoded research branch or a
     # silent lookup of the user's dirty development checkout.
     required = ('MAB_GENERIC_REPO', 'MAB_GENERIC_HEAD',
@@ -107,11 +104,19 @@ def prepare_generic(*, node_exe, prompt, model, bounds, environ=None,
     script = repo / 'scripts' / 'r125-local-architecture-plan-owned.mjs'
     if not script.is_file():
         raise ValueError('Generic owned runner missing')
+    env.update(MAB_HEAD=head, MAB_V7_PRIVATE_HOST_MODULE=str(binding),
+               MAB_OLLAMA_EXE=str(ollama))
+    return repo, script, head, env
+
+
+def prepare_generic(*, node_exe, prompt, model, bounds, environ=None,
+                    previous_design=None, previous_identity=None):
+    if (previous_design is None) != (previous_identity is None):
+        raise ValueError('Generic revision needs original and identity')
+    repo, script, head, env = _runtime_environment(os.environ if environ is None else environ)
     out_dir = private_run_parent() / (uuid.uuid4().hex + '-generic')
     if out_dir.exists():
         raise ValueError('Generic output already exists')
-    env.update(MAB_HEAD=head, MAB_V7_PRIVATE_HOST_MODULE=str(binding),
-               MAB_OLLAMA_EXE=str(ollama))
     previous_source = None
     if previous_design is not None:
         raw = json.dumps(previous_design, ensure_ascii=False, allow_nan=False).encode('utf-8')
@@ -136,4 +141,91 @@ def prepare_generic(*, node_exe, prompt, model, bounds, environ=None,
     # execution can rebuild the exact request. It is not an approval.
     if previous_source is not None:
         prepared['studioPreviousSourcePath'] = str(previous_source)
+        prepared['studioPreviousFileSha256'] = hashlib.sha256(raw).hexdigest()
     return prepared
+
+
+def run_prepared_generic(*, node_exe, prepared, prompt, approved_environ,
+                         approved_request_sha, cancel_event=None):
+    """Delegate one explicit, externally approved request to the existing owner.
+
+    No approval is issued here. The caller must supply the actual environment
+    required by the installed PRIVATE verifier, not a guessed phrase or
+    inherited approval from another request. The owner remains authoritative.
+    This bridge is deliberately not bound to a GUI button until that contract
+    is verified on Windows.
+    """
+    if not isinstance(prepared, dict) or not isinstance(approved_environ, dict):
+        raise ValueError('Generic execution needs prepared request and external approval environment')
+    if (not isinstance(approved_request_sha, str) or not SHA.fullmatch(approved_request_sha)
+            or approved_request_sha != prepared.get('requestSha256')):
+        raise ValueError('Generic execution approval request mismatch')
+    if cancel_event is not None and cancel_event.is_set():
+        raise ValueError('Generic execution cancelled before owner launch')
+    repo, script, head, env = _runtime_environment(approved_environ)
+    python = Path(env.get('MAB_PYTHON_EXE', ''))
+    if not python.is_absolute() or not python.is_file():
+        raise ValueError('Generic owned Python runtime missing')
+    parent = private_run_parent().resolve(strict=True)
+    out_dir = Path(prepared['outDir'])
+    if (not out_dir.is_absolute() or out_dir.parent.resolve() != parent or
+            out_dir.exists() or out_dir.is_symlink()):
+        raise ValueError('Generic execution needs unused PRIVATE output')
+    bounds = prepared['effectiveBoundsLimit']
+    previous_source = None
+    identity = None
+    if prepared.get('mode') == 'revision':
+        identity = {k: prepared.get(k) for k in ('previousSourceSha256', 'previousGeometrySha256')}
+        previous_source = Path(prepared['studioPreviousSourcePath'])
+        if (not previous_source.is_absolute() or previous_source.parent.resolve() != parent or
+                previous_source != out_dir.with_name(out_dir.name + '-previous.json') or
+                previous_source.is_symlink() or not previous_source.is_file()):
+            raise ValueError('Generic execution previous SOURCE path mismatch')
+        with previous_source.open('rb') as stream:
+            raw = stream.read(1024 * 1024 + 1)
+        if (len(raw) > 1024 * 1024 or hashlib.sha256(raw).hexdigest() !=
+                prepared.get('studioPreviousFileSha256')):
+            raise ValueError('Generic execution previous SOURCE changed')
+    validate_prepared(prepared, prompt=prompt, model=MODEL, bounds=bounds,
+                      out_dir=out_dir, head=head, previous_identity=identity)
+    args = build_args(prompt, MODEL, bounds, out_dir, previous_source=previous_source)
+    if cancel_event is not None and cancel_event.is_set():
+        raise ValueError('Generic execution cancelled before owner launch')
+    # Do not impose a second Python subprocess timeout or kill the owner on
+    # cancel after launch. The existing owner must settle its managed lifecycle.
+    result = subprocess.run([node_exe, str(script), '--generic-review',
+                             approved_request_sha, *args], cwd=str(repo), env=env,
+                            capture_output=True, text=True, encoding='utf-8',
+                            errors='strict', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    if not lines:
+        raise ValueError('Generic owner returned no receipt; do not retry')
+    receipt = json.loads(lines[-1])
+    if not isinstance(receipt, dict):
+        raise ValueError('Generic owner receipt invalid; do not retry')
+    if result.returncode or receipt.get('status') != 'SOURCE_READY_REVIEW_ONLY':
+        # Return the actual HOLD receipt. Never infer that cleanup succeeded.
+        return receipt, None
+    expected = dict(schema='r125-studio-owned-result-v1',
+                    mode='generic-revision' if identity else 'generic-review',
+                    status='SOURCE_READY_REVIEW_ONLY', headSha=head, model=MODEL,
+                    requestSha256=approved_request_sha, briefSha256=prepared['briefSha256'],
+                    modelPostCount=1, automaticRetries=0, sourceVerified=True,
+                    loadedModelObserved=True, unloadConfirmed=True,
+                    ownedServiceStopConfirmed=True, monitorStopConfirmed=True,
+                    projectLockReleased=True, worldContacts=0, worldWrites=0,
+                    constructionApproved=False, executionAllowed=False)
+    if identity:
+        expected.update(identity)
+    if any(type(receipt.get(k)) is not type(v) or receipt[k] != v for k,v in expected.items()):
+        raise ValueError('Generic owner settled receipt mismatch; do not retry')
+    receipt_file = out_dir / 'BOUNDED_OWNED_RESULT.json'
+    if (Path(receipt.get('runPath', '')).resolve() != out_dir.resolve() or
+            out_dir.is_symlink() or receipt_file.is_symlink() or not receipt_file.is_file()):
+        raise ValueError('Generic owner persisted receipt missing; do not retry')
+    with receipt_file.open('rb') as stream:
+        raw = stream.read(300001)
+    if len(raw) > 300000 or json.loads(raw) != receipt:
+        raise ValueError('Generic owner persisted receipt mismatch; do not retry')
+    # Caller still uses read_generic_run for full original/SOURCE/B143 checks.
+    return receipt, out_dir
