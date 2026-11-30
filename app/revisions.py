@@ -16,6 +16,7 @@ PROJECT_SCHEMA = 'mab-studio-local-revisions-v1'
 HEX64 = re.compile(r'[0-9a-f]{64}\Z')
 HEX32 = re.compile(r'[0-9a-f]{32}\Z')
 MAX_CELLS = 160000
+GENERIC_AUTHORING_MODE = 'generic-owned-review'
 _UNCHECKED_HEAD = object()  # Legacy callers do not require an active-head lease.
 
 
@@ -217,6 +218,8 @@ class RevisionStore:
             raise StudioError('履歴データの改変を検出しました')
         if not isinstance(data.get('design'), dict) or data['design'].get('schema') != SCHEMA:
             raise StudioError('保存した設計形式が不正です')
+        if 'authoringMode' in data and data['authoringMode'] != GENERIC_AUTHORING_MODE:
+            raise StudioError('保存した生成経路が不正です')
         _cells(data.get('scene'))
         if data['scene']['sourceSha256'] != data.get('sourceSha256'):
             raise StudioError('保存したSOURCE SHAが一致しません')
@@ -287,7 +290,8 @@ class RevisionStore:
 
     def commit(self, design: dict, scene: dict, *, engine_commit: str,
                operation: str = 'new', previous_id: str | None = None,
-               expected_head_id: str | None | object = _UNCHECKED_HEAD) -> dict:
+               expected_head_id: str | None | object = _UNCHECKED_HEAD,
+               authoring_mode: str | None = None) -> dict:
         _cells(scene)
         if not isinstance(design, dict) or design.get('schema') != SCHEMA:
             raise StudioError('設計形式が不正です')
@@ -295,6 +299,8 @@ class RevisionStore:
             raise StudioError('エンジンのコミットが不正です')
         if operation not in ('new', 'revision', 'restore'):
             raise StudioError('不正な履歴操作です')
+        if authoring_mode not in (None, GENERIC_AUTHORING_MODE):
+            raise StudioError('生成経路が不正です')
         old = self.head()
         # An in-flight AI request may finish after another Studio has switched
         # projects. Never silently replace the newer active selection.
@@ -311,6 +317,8 @@ class RevisionStore:
             project_id = old['projectId']
             parent = old['revisionId']
             prev_scene = old['scene']
+            if operation == 'revision' and old.get('authoringMode') == GENERIC_AUTHORING_MODE:
+                authoring_mode = GENERIC_AUTHORING_MODE
         delta_counts = None if prev_scene is None else compare_scenes(prev_scene, scene)['counts']
         revision_id = uuid4().hex
         data = dict(schema=PROJECT_SCHEMA, projectId=project_id, revisionId=revision_id,
@@ -318,6 +326,8 @@ class RevisionStore:
                     sourceSha256=scene['sourceSha256'], geometrySha256=scene['geometrySha256'],
                     design=design, scene=scene, diffCounts=delta_counts,
                     constructionApproved=False, worldWrites=0, worldCoordinates=None)
+        if authoring_mode is not None:
+            data['authoringMode'] = authoring_mode
         data['snapshotSha256'] = _digest(data)
         revisions = self.folder / 'revisions'
         revisions.mkdir(parents=True, exist_ok=True)
@@ -344,4 +354,5 @@ class RevisionStore:
                 or scene['sourceSha256'] != previous['sourceSha256']):
             raise StudioError('保存時と復元時のMAB出力が一致しません')
         return self.commit(previous['design'], scene, engine_commit=engine_commit,
-                           operation='restore', previous_id=current['revisionId'])
+                           operation='restore', previous_id=current['revisionId'],
+                           authoring_mode=previous.get('authoringMode'))
