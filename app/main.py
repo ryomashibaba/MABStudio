@@ -2033,10 +2033,21 @@ class Studio(tk.Tk):
             return False
         engine_sha = self.manager.active_sha
 
+        # When this run belongs to the current Studio preparation, bind the
+        # imported receipt to that exact request. Older external review runs
+        # remain importable as offline, independently unverified candidates.
+        prepared = getattr(self, '_generic_prepared_request', None)
+        binding = {}
+        if prepared and Path(prepared['outDir']).resolve() == Path(directory).resolve():
+            binding = dict(expected_request_sha=prepared['requestSha256'],
+                           expected_model=prepared['model'],
+                           expected_head=prepared['headSha'],
+                           bounds_limit=prepared['effectiveBoundsLimit'])
+
         def work():
             return read_generic_run(directory,
                 load_design=lambda p: read_external_b143_source(p, allow_v11_shapes=engine_sha == V11_ENGINE_SHA),
-                compile_design=lambda design: run_bridge(engine, design))
+                compile_design=lambda design: run_bridge(engine, design), **binding)
 
         def done(result):
             if self.manager.active_sha != engine_sha:
@@ -2145,7 +2156,9 @@ class Studio(tk.Tk):
             cap = prepared['effectiveBoundsLimit']
             self.status.set(f'汎用要求準備完了（POST 0）: XYZ {cap["width"]}, {cap["height"]}, {cap["depth"]}。実行には新しい承認が必要です。')
             messagebox.showinfo('汎用要求を準備しました',
-                'モデルへの送信はしていません。\n現在は汎用実行の承認接続待ちです。', parent=self)
+                'モデルへの送信はしていません。\n現在は汎用実行の承認接続待ちです。\n\n'
+                '成果予定フォルダ: ' + prepared['outDir'] + '\n'
+                '要求SHA: ' + prepared['requestSha256'], parent=self)
         self._start('汎用要求を準備中（推論なし）', work, done)
 
     def generate(self):
