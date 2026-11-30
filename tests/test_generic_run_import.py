@@ -1,0 +1,99 @@
+"""Receipt fixtures exercise the importer, not genuine inference or B143."""
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from app.generic_run_import import read_generic_run, RECEIPT_NAME
+
+
+class GenericRunImportTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.design = dict(id='orbital-ring', bounds=dict(width=24,height=16,depth=32))
+        self.scene = dict(sourceSha256='a'*64, geometrySha256='b'*64, stats=dict(voxels=64))
+        self.prompt = '架空の軌道リングを設計する'
+        brief = hashlib.sha256(self.prompt.encode()).hexdigest()
+        common = dict(status='SOURCE_READY_REVIEW_ONLY', sourceVerified=True,
+                      worldContacts=0, worldWrites=0, constructionApproved=False,
+                      executionAllowed=False, artStatus='NOT_REVIEWED',
+                      BuildPlan={'operations': []}, model='qwen3:14b',
+                      sourceSha256='a'*64, geometrySha256='b'*64)
+        self.report = dict(common, schema='mab-generic-review-run-v1', requestSha256=brief, voxels=64)
+        self.receipt = dict(common, schema='r125-studio-owned-result-v1',
+                            mode='generic-review', modelPostCount=1, automaticRetries=0,
+                            loadedModelObserved=True, unloadConfirmed=True,
+                            ownedServiceStopConfirmed=True, monitorStopConfirmed=True,
+                            projectLockReleased=True, gates=['BLOCKED']*9,
+                            requestSha256='d'*64, briefSha256=brief,
+                            runPath=str(self.root.resolve()), reason=None)
+        self.write('RUN_REPORT.json', self.report)
+        self.write(RECEIPT_NAME, self.receipt)
+        self.write('MODEL_RESPONSE_ORIGINAL.txt', dict(design=self.design,
+                   explanation='A ring', assumptions=[]))
+        self.write('B143_SOURCE_REVIEW_ONLY.json', self.design)
+        (self.root / 'REQUEST_ORIGINAL.txt').write_bytes(self.prompt.encode())
+
+    def write(self, name, value):
+        (self.root / name).write_text(json.dumps(value), encoding='utf-8')
+
+    def read(self, **kwargs):
+        return read_generic_run(self.root,
+            load_design=lambda p: json.loads(p.read_text(encoding='utf-8')),
+            compile_design=kwargs.pop('compile_design', lambda _: self.scene), **kwargs)
+
+    def test_valid_review(self):
+        result = self.read(expected_prompt=self.prompt, expected_model='qwen3:14b',
+                           expected_request_sha='d'*64, bounds_limit=self.design['bounds'])
+        self.assertEqual(result['design'], self.design)
+        self.assertFalse(result['constructionApproved'])
+
+    def test_report_only(self):
+        (self.root / RECEIPT_NAME).unlink()
+        with self.assertRaises(ValueError):
+            self.read()
+
+    def test_unsettled(self):
+        for field, value in [('status','HOLD'), ('unloadConfirmed',False),
+                             ('projectLockReleased',False), ('modelPostCount',True)]:
+            with self.subTest(field=field):
+                self.write(RECEIPT_NAME, dict(self.receipt, **{field:value}))
+                with self.assertRaisesRegex(ValueError, 'not settled'):
+                    self.read()
+
+    def test_original_changed(self):
+        self.write('MODEL_RESPONSE_ORIGINAL.txt', dict(design={}, explanation='Other', assumptions=[]))
+        with self.assertRaisesRegex(ValueError, 'original/source'):
+            self.read()
+
+    def test_geometry_mismatch(self):
+        with self.assertRaisesRegex(ValueError, 'B143 mismatch'):
+            self.read(compile_design=lambda _: dict(self.scene, geometrySha256='e'*64))
+
+    def test_bounds_xyz(self):
+        for axis, limit in [('width',23), ('height',15), ('depth',31)]:
+            with self.subTest(axis=axis):
+                with self.assertRaisesRegex(ValueError, 'XYZ'):
+                    self.read(bounds_limit=dict(self.design['bounds'], **{axis:limit}))
+
+    def test_request_mismatch(self):
+        with self.assertRaisesRegex(ValueError, 'identity'):
+            self.read(expected_request_sha='e'*64)
+
+    def test_changed_during_compile(self):
+        def compile_changed(_):
+            self.write('RUN_REPORT.json', dict(self.report, extra='changed'))
+            return self.scene
+        with self.assertRaisesRegex(ValueError, 'changed during import'):
+            self.read(compile_design=compile_changed)
+
+    def test_duplicate_json(self):
+        (self.root / 'RUN_REPORT.json').write_text('{"status":"HOLD","status":"SOURCE_READY_REVIEW_ONLY"}')
+        with self.assertRaisesRegex(ValueError, 'Duplicate'):
+            self.read()
+
+
+if __name__ == '__main__':
+    unittest.main()
