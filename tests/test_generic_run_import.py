@@ -87,6 +87,31 @@ class GenericRunImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'HEAD mismatch'):
             self.read(expected_head='e'*40)
 
+    def test_revision_bound_to_original(self):
+        previous = dict(self.design, title='Before')
+        before = dict(self.scene, sourceSha256='e'*64, geometrySha256='f'*64)
+        self.write('PREVIOUS_SOURCE.json', previous)
+        identity = dict(previousSourceSha256='e'*64, previousGeometrySha256='f'*64)
+        self.write('RUN_REPORT.json', dict(self.report, generationMode='revision', **identity))
+        self.write(RECEIPT_NAME, dict(self.receipt, mode='generic-revision', **identity))
+        def compiler(design):
+            return before if design == previous else self.scene
+        result = self.read(expected_previous_design=previous, compile_design=compiler)
+        self.assertEqual(result['kind'], 'revision')
+        self.assertEqual(result['previousScene'], before)
+        for expected in (None, self.design):
+            with self.assertRaisesRegex(ValueError, 'original'):
+                self.read(expected_previous_design=expected, compile_design=compiler)
+        self.write(RECEIPT_NAME, dict(self.receipt, mode='generic-revision',
+                   previousSourceSha256='0'*64, previousGeometrySha256='f'*64))
+        with self.assertRaisesRegex(ValueError, 'original SHA'):
+            self.read(expected_previous_design=previous, compile_design=compiler)
+
+    def test_creation_receipt_cannot_import_revision_report(self):
+        self.write('RUN_REPORT.json', dict(self.report, generationMode='revision'))
+        with self.assertRaisesRegex(ValueError, 'creation report mode'):
+            self.read()
+
     def test_changed_during_compile(self):
         def compile_changed(_):
             self.write('RUN_REPORT.json', dict(self.report, extra='changed'))
