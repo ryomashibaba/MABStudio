@@ -262,6 +262,8 @@ if ($exitCode -eq 0) {
             # pointer-write failure. Retain the old selection for next launch.
             Write-Host ('[MAB Studio] Selection not saved: ' + $_.Exception.Message)
         }
+    } elseif ($null -eq $active -and $null -ne $current) {
+        try { Write-AcceptedPointer -Path $activePath -Pointer $current } catch { }
     }
     exit 0
 }
