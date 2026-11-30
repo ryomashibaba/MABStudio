@@ -2049,11 +2049,20 @@ class Studio(tk.Tk):
                     (self.current_snapshot or {}).get('revisionId') == expected_head_id and
                     self.design == previous['design'] else None)
         scope = normalize_edit_scope(copy.deepcopy(self.edit_scope))
+        if binding and prepared.get('mode') == 'revision':
+            if original is None or prepared.get('studioParentId') != expected_head_id:
+                messagebox.showwarning('修正元の変更', '準備した修正元の作品を開いてください。')
+                return False
+            scope = normalize_edit_scope(copy.deepcopy(prepared.get('studioEditScope')))
+        if binding and 'studioPrompt' in prepared:
+            binding['expected_prompt'] = prepared['studioPrompt']
         def work():
             result = read_generic_run(directory,
                 load_design=lambda p: read_external_b143_source(p, allow_v11_shapes=engine_sha == V11_ENGINE_SHA),
                 compile_design=lambda design: run_bridge(engine, design),
                 expected_previous_design=original, **binding)
+            if binding and (result['kind'] == 'revision') != (prepared.get('mode') == 'revision'):
+                raise StudioError('準備要求と生成結果の種類が一致しません')
             if result['kind'] == 'revision':
                 if (result['previousScene']['sourceSha256'] != previous['sourceSha256'] or
                         result['previousScene']['geometrySha256'] != previous['geometrySha256']):
@@ -2159,7 +2168,7 @@ class Studio(tk.Tk):
                     '）。要素を変えず固定B143で再検証済み。')
             return candidate, scene, note
 
-    def prepare_generic_design(self):
+    def prepare_generic_design(self, *, revision=False):
         if self.busy or self.pending_revision is not None:
             return
         prompt = self.prompt.get('1.0', 'end').strip()
@@ -2168,11 +2177,34 @@ class Studio(tk.Tk):
             messagebox.showwarning('汎用モデル', '現在の汎用実行候補はOllamaのqwen3:14bに対応しています。')
             return
         if not prompt:
-            messagebox.showwarning('入力不足', '作りたいものを入力してください。')
+            messagebox.showwarning('入力不足', '修正指示または作りたいものを入力してください。')
             return
+        previous = None
+        scope = None
+        engine = self.manager.active_path
+        engine_sha = self.manager.active_sha
+        initial = '128,96,128'
+        if revision:
+            try:
+                previous = self.history.head()
+                if (engine is None or previous is None or
+                        previous.get('authoringMode') != GENERIC_AUTHORING_MODE or
+                        (self.current_snapshot or {}).get('revisionId') != previous['revisionId'] or
+                        self.design != previous['design'] or self.scene is None or
+                        self.scene['sourceSha256'] != previous['sourceSha256'] or
+                        self.scene['geometrySha256'] != previous['geometrySha256']):
+                    raise StudioError('修正元の保存履歴と表示中の作品が一致しません。')
+                previous = copy.deepcopy(previous)
+                scope = normalize_edit_scope(copy.deepcopy(self.edit_scope))
+                prompt = self._scope_revision_instruction(prompt, scope)
+                dims = previous['design']['bounds']
+                initial = ','.join(str(dims[k]) for k in ('width', 'height', 'depth'))
+            except (StudioError, OSError, ValueError, KeyError) as exc:
+                messagebox.showerror('汎用修正元', str(exc))
+                return
         text = simpledialog.askstring('XYZ上限',
             'X（幅）, Y（高さ）, Z（奥行）の上限を入力してください。\n現在の実装上限: 128, 96, 128',
-            initialvalue='128,96,128', parent=self)
+            initialvalue=initial, parent=self)
         if text is None:
             return
         try:
@@ -2181,16 +2213,35 @@ class Studio(tk.Tk):
             messagebox.showwarning('XYZ入力', '8以上の整数を3つ入力してください。')
             return
         def work():
+            options = {}
+            if previous is not None:
+                checked = run_bridge(engine, previous['design'])
+                if (checked['sourceSha256'] != previous['sourceSha256'] or
+                        checked['geometrySha256'] != previous['geometrySha256']):
+                    raise StudioError('修正元のB143再検証に失敗しました')
+                options = dict(previous_design=previous['design'], previous_identity=dict(
+                    previousSourceSha256=checked['sourceSha256'],
+                    previousGeometrySha256=checked['geometrySha256']))
             return prepare_generic(node_exe=node_binary(), prompt=prompt,
-                                   model=model, bounds=bounds)
+                                   model=model, bounds=bounds, **options)
         def done(prepared):
+            if previous is not None:
+                head = self.history.head()
+                if (self.manager.active_sha != engine_sha or head is None or
+                        head['revisionId'] != previous['revisionId'] or
+                        (self.current_snapshot or {}).get('revisionId') != previous['revisionId']):
+                    raise StudioError('準備中に修正元が変わりました。実行しないでください。')
+                prepared['studioParentId'] = previous['revisionId']
+                prepared['studioEditScope'] = scope
+            prepared['studioPrompt'] = prompt
             self._generic_prepared_request = prepared
             cap = prepared['effectiveBoundsLimit']
             self.status.set(f'汎用要求準備完了（POST 0）: XYZ {cap["width"]}, {cap["height"]}, {cap["depth"]}。実行には新しい承認が必要です。')
             messagebox.showinfo('汎用要求を準備しました',
                 'モデルへの送信はしていません。\n現在は汎用実行の承認接続待ちです。\n\n'
                 '成果予定フォルダ: ' + prepared['outDir'] + '\n'
-                '要求SHA: ' + prepared['requestSha256'], parent=self)
+                '要求SHA: ' + prepared['requestSha256'] +
+                ('\n修正元SOURCE: ' + prepared['studioPreviousSourcePath'] if revision else ''), parent=self)
         self._start('汎用要求を準備中（推論なし）', work, done)
 
     def generate(self):
@@ -2540,8 +2591,7 @@ class Studio(tk.Tk):
     def _generic_saved_revision_unavailable(self):
         if (self.current_snapshot or {}).get('authoringMode') != GENERIC_AUTHORING_MODE:
             return False
-        messagebox.showinfo('汎用AI修正は未接続',
-                            '汎用作品の保存・表示・復元はできます。汎用AI修正が接続されるまで、旧AI経路には送信しません。')
+        self.prepare_generic_design(revision=True)
         return True
 
     def revise_design(self):
