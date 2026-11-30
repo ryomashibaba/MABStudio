@@ -13,7 +13,7 @@ SHA = re.compile(r'[0-9a-f]{64}\Z')
 def read_generic_run(directory, *, load_design, compile_design,
                      expected_prompt=None, expected_model=None,
                      expected_request_sha=None, bounds_limit=None,
-                     expected_head=None):
+                     expected_head=None, expected_previous_design=None):
     root = Path(directory)
     if root.is_symlink() or not root.is_dir():
         raise ValueError('Invalid generic run directory')
@@ -62,12 +62,29 @@ def read_generic_run(directory, *, load_design, compile_design,
     files = {name: read(name, limit) for name, limit in limits.items()}
     receipt = obj(files[RECEIPT_NAME])
     report = obj(files['RUN_REPORT.json'])
+    revision = receipt.get('mode') == 'generic-revision'
+    previous_scene = None
+    if revision:
+        require(expected_previous_design is not None, 'Generic revision requires active original')
+        limits['PREVIOUS_SOURCE.json'] = 1024 * 1024
+        files['PREVIOUS_SOURCE.json'] = read('PREVIOUS_SOURCE.json', limits['PREVIOUS_SOURCE.json'])
+        original_design = obj(files['PREVIOUS_SOURCE.json'])
+        require(original_design == expected_previous_design, 'Generic revision original mismatch')
+        previous_scene = compile_design(original_design)
+        for key, scene_key in [('previousSourceSha256', 'sourceSha256'),
+                               ('previousGeometrySha256', 'geometrySha256')]:
+            digest = previous_scene.get(scene_key)
+            require(isinstance(digest, str) and SHA.fullmatch(digest) and
+                    digest == receipt.get(key) == report.get(key), 'Generic revision original SHA mismatch')
+        require(report.get('generationMode') == 'revision', 'Generic revision report mode mismatch')
+    else:
+        require(report.get('generationMode') != 'revision', 'Generic creation report mode mismatch')
     common = dict(status='SOURCE_READY_REVIEW_ONLY', sourceVerified=True,
                   worldContacts=0, worldWrites=0, constructionApproved=False,
                   executionAllowed=False, artStatus='NOT_REVIEWED',
                   BuildPlan={'operations': []})
     require(matches(receipt, dict(common, schema='r125-studio-owned-result-v1',
-                mode='generic-review', modelPostCount=1, automaticRetries=0,
+                mode='generic-revision' if revision else 'generic-review', modelPostCount=1, automaticRetries=0,
                 loadedModelObserved=True, unloadConfirmed=True,
                 ownedServiceStopConfirmed=True, monitorStopConfirmed=True,
                 projectLockReleased=True, gates=['BLOCKED'] * 9)) and
@@ -102,6 +119,8 @@ def read_generic_run(directory, *, load_design, compile_design,
         filename.write_bytes(files['B143_SOURCE_REVIEW_ONLY.json'])
         design = load_design(filename)
     require(design == source, 'Generic SOURCE loader changed design')
+    if revision:
+        require(design.get('id') == expected_previous_design.get('id'), 'Generic revision design ID changed')
     if bounds_limit is not None:
         require(set(bounds_limit) == {'width', 'height', 'depth'} and
                 all(type(bounds_limit[k]) is int and bounds_limit[k] >= 8 and
@@ -119,6 +138,7 @@ def read_generic_run(directory, *, load_design, compile_design,
     require(all(read(name, limits[name]) == raw for name, raw in files.items()),
             'Generic run changed during import')
     return dict(design=design, scene=scene, report=report, receipt=receipt,
+                kind='revision' if revision else 'new', previousScene=previous_scene,
                 reportSha256=sha(files['RUN_REPORT.json']),
                 receiptSha256=sha(files[RECEIPT_NAME]),
                 originalSha256=sha(files['MODEL_RESPONSE_ORIGINAL.txt']),
