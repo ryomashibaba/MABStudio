@@ -477,7 +477,7 @@ class EngineManager:
         if digest != evidence.get("engineSha256"):
             raise StudioError("エンジンファイルの改変を検出しました")
 
-    def install(self, sha: str, *, archive: bytes | None = None) -> dict:
+    def install(self, sha: str, *, archive: bytes | None = None, before_activate=None) -> dict:
         if not HEX40.fullmatch(sha):
             raise StudioError("更新に使うコミットSHAが不正です")
         target = self.versions / sha
@@ -514,6 +514,9 @@ class EngineManager:
             finally:
                 if staging.exists():
                     shutil.rmtree(staging)
+        # A startup update can also check saved SOURCE before changing the pointer.
+        if before_activate is not None:
+            before_activate(target, sha)
         # The active version changes only AFTER successful compilation & safety checks.
         old = self.active_sha
         new_state = {**self.state, "active": sha, "previous": old if old != sha else self.state.get("previous"),
@@ -522,12 +525,14 @@ class EngineManager:
         self.state = new_state
         return evidence
 
-    def rollback(self) -> str:
+    def rollback(self, *, before_activate=None) -> str:
         prev = self.state.get("previous")
         if not isinstance(prev, str) or not HEX40.fullmatch(prev) or not (self.versions / prev / ENGINE_FILE).is_file():
             raise StudioError("戻せる旧バージョンがありません")
         self._check_integrity(self.versions / prev, prev)
         compatibility_check(self.versions / prev)
+        if before_activate is not None:
+            before_activate(self.versions / prev, prev)
         active = self.active_sha
         new_state = {**self.state, "active": prev, "previous": active}
         atomic_json(self.state_path, new_state)
