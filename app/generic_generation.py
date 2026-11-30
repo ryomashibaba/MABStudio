@@ -37,7 +37,7 @@ def normalize_xyz(x, y, z):
     return values
 
 
-def build_args(prompt, model, bounds, out_dir):
+def build_args(prompt, model, bounds, out_dir, *, previous_source=None):
     if not isinstance(prompt, str) or not 8 <= len(prompt.encode('utf-16-le')) // 2 <= 8000:
         raise ValueError('Generic prompt must contain 8..8000 UTF-16 code units')
     if model != MODEL:
@@ -46,16 +46,25 @@ def build_args(prompt, model, bounds, out_dir):
         raise ValueError('XYZ axes missing')
     bounds = normalize_xyz(*(bounds[k] for k in MAX_BOUNDS))
     return ['--model', model, '--prompt', prompt, '--out', str(out_dir),
-            '--bounds', ','.join(str(bounds[k]) for k in MAX_BOUNDS)]
+            '--bounds', ','.join(str(bounds[k]) for k in MAX_BOUNDS)] + (
+                ['--previous-source', str(previous_source)] if previous_source is not None else [])
 
 
-def validate_prepared(prepared, *, prompt, model, bounds, out_dir, head):
+def validate_prepared(prepared, *, prompt, model, bounds, out_dir, head,
+                      previous_identity=None):
     effective = {key: min(bounds[key], limit) for key, limit in MAX_BOUNDS.items()}
     expected = dict(schema='mab-generic-review-request-v1', mode='creation',
                     purpose='GENERIC_B143_REVIEW', headSha=head, model=model,
                     endpoint=ENDPOINT, maxOutputTokens=4096, modelPostCount=0,
                     briefSha256=hashlib.sha256(prompt.encode('utf-8')).hexdigest(),
                     effectiveBoundsLimit=effective)
+    if previous_identity is not None:
+        if set(previous_identity) != {'previousSourceSha256', 'previousGeometrySha256'} or any(
+                not isinstance(v, str) or not SHA.fullmatch(v) for v in previous_identity.values()):
+            raise ValueError('Generic previous identity invalid')
+        expected.update(previous_identity, mode='revision')
+    elif isinstance(prepared, dict) and any(k in prepared for k in ('previousSourceSha256', 'previousGeometrySha256')):
+        raise ValueError('Unexpected generic revision identity')
     if not isinstance(prepared, dict) or any(
             type(prepared.get(k)) is not type(v) or prepared[k] != v
             for k, v in expected.items()):
@@ -71,7 +80,10 @@ def validate_prepared(prepared, *, prompt, model, bounds, out_dir, head):
     return prepared
 
 
-def prepare_generic(*, node_exe, prompt, model, bounds, environ=None):
+def prepare_generic(*, node_exe, prompt, model, bounds, environ=None,
+                    previous_design=None, previous_identity=None):
+    if (previous_design is None) != (previous_identity is None):
+        raise ValueError('Generic revision needs original and identity')
     env = dict(os.environ if environ is None else environ)
     # Explicit provisioned candidate, not a hardcoded research branch or a
     # silent lookup of the user's dirty development checkout.
@@ -100,7 +112,16 @@ def prepare_generic(*, node_exe, prompt, model, bounds, environ=None):
         raise ValueError('Generic output already exists')
     env.update(MAB_HEAD=head, MAB_V7_PRIVATE_HOST_MODULE=str(binding),
                MAB_OLLAMA_EXE=str(ollama))
-    args = build_args(prompt, model, bounds, out_dir)
+    previous_source = None
+    if previous_design is not None:
+        raw = json.dumps(previous_design, ensure_ascii=False, allow_nan=False).encode('utf-8')
+        if len(raw) > 1024 * 1024:
+            raise ValueError('Generic previous SOURCE too large')
+        previous_source = out_dir.with_name(out_dir.name + '-previous.json')
+    args = build_args(prompt, model, bounds, out_dir, previous_source=previous_source)
+    if previous_source is not None:
+        with previous_source.open('xb') as stream:
+            stream.write(raw)
     result = subprocess.run([node_exe, str(script), '--prepare-generic-review', *args],
                             cwd=str(repo), env=env, capture_output=True, text=True,
                             encoding='utf-8', errors='strict', timeout=45,
@@ -109,5 +130,10 @@ def prepare_generic(*, node_exe, prompt, model, bounds, environ=None):
     if result.returncode or not lines:
         raise ValueError('Generic POST-free preparation failed')
     prepared = json.loads(lines[-1])
-    return validate_prepared(prepared, prompt=prompt, model=model, bounds=bounds,
-                             out_dir=out_dir, head=head)
+    prepared = validate_prepared(prepared, prompt=prompt, model=model, bounds=bounds,
+                                 out_dir=out_dir, head=head, previous_identity=previous_identity)
+    # The source is retained outside the new run directory so the later owned
+    # execution can rebuild the exact request. It is not an approval.
+    if previous_source is not None:
+        prepared['studioPreviousSourcePath'] = str(previous_source)
+    return prepared
