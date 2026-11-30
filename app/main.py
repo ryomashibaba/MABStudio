@@ -41,7 +41,7 @@ from app.education_build import (build_payload, run_education_build,
                                  EducationBuildSession, FORMAL_ART_ADOPTION_VERIFIED,
                                  ART_ADOPTION_HOLD)
 from app.examples import example_library
-from app.revisions import (RevisionStore, compare_scenes, diff_preview_scene,
+from app.revisions import (GENERIC_AUTHORING_MODE, RevisionStore, compare_scenes, diff_preview_scene,
                            describe_design_changes, normalize_edit_scope,
                            assert_changes_within_scope)
 from app.terrain import inspect_mcworld, read_mcworld_terrain, create_overlay_scene
@@ -2184,6 +2184,8 @@ class Studio(tk.Tk):
                 return
             self._generate_v11_studio_new(prompt, model)
             return
+        if self._generic_saved_revision_unavailable():
+            return
         self._remember_model_choice()
         try:
             existing = self.history.head()
@@ -2481,6 +2483,8 @@ class Studio(tk.Tk):
             delta = None
             commit_options = ({'expected_head_id': expected_head_id}
                               if expected_head_id is not ... else {})
+            if provider == 'GENERIC_OWNED_REVIEW':
+                commit_options['authoring_mode'] = GENERIC_AUTHORING_MODE
             snapshot = self.history.commit(design, scene, engine_commit=self.manager.active_sha,
                                            operation='new', **commit_options)
         self.current_snapshot = snapshot
@@ -2501,6 +2505,13 @@ class Studio(tk.Tk):
                              ' / 削除' + str(self.delta['counts']['removed']) +
                              ' / 交換' + str(self.delta['counts']['replaced']) + '（施工前）')
 
+    def _generic_saved_revision_unavailable(self):
+        if (self.current_snapshot or {}).get('authoringMode') != GENERIC_AUTHORING_MODE:
+            return False
+        messagebox.showinfo('汎用AI修正は未接続',
+                            '汎用作品の保存・表示・復元はできます。汎用AI修正が接続されるまで、旧AI経路には送信しません。')
+        return True
+
     def revise_design(self):
         if self.pending_revision is not None:
             if self.pending_revision.get('kind') == 'new':
@@ -2508,6 +2519,8 @@ class Studio(tk.Tk):
             return
         if not self.scene or not self.design or self.current_snapshot is None:
             messagebox.showwarning('修正元なし','まず建築設計を作成してください。')
+            return
+        if self._generic_saved_revision_unavailable():
             return
         instruction = self.prompt.get('1.0','end').strip()
         model = self.model.get().strip()
