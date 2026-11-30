@@ -1,0 +1,123 @@
+"""Offline import of a settled generic owned run; no model or world I/O."""
+from __future__ import annotations
+import hashlib
+import json
+from pathlib import Path
+import re
+import tempfile
+
+RECEIPT_NAME = 'BOUNDED_OWNED_RESULT.json'
+SHA = re.compile(r'[0-9a-f]{64}\Z')
+
+
+def read_generic_run(directory, *, load_design, compile_design,
+                     expected_prompt=None, expected_model=None,
+                     expected_request_sha=None, bounds_limit=None):
+    root = Path(directory)
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError('Invalid generic run directory')
+    root = root.resolve(strict=True)
+
+    def read(name, limit):
+        path = root / name
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != root:
+            raise ValueError('Invalid generic file: ' + name)
+        with path.open('rb') as stream:
+            raw = stream.read(limit + 1)
+        if not raw or len(raw) > limit:
+            raise ValueError('Invalid generic file size: ' + name)
+        return raw
+
+    def obj(raw):
+        def pairs(items):
+            value = {}
+            for key, item in items:
+                if key in value:
+                    raise ValueError('Duplicate JSON key: ' + key)
+                value[key] = item
+            return value
+        def constant(value):
+            raise ValueError('Invalid JSON constant: ' + value)
+        value = json.loads(raw.decode('utf-8'), object_pairs_hook=pairs,
+                           parse_constant=constant)
+        if not isinstance(value, dict):
+            raise ValueError('Expected generic JSON object')
+        return value
+
+    def sha(raw):
+        return hashlib.sha256(raw).hexdigest()
+
+    def require(ok, message):
+        if not ok:
+            raise ValueError(message)
+
+    def matches(value, expected):
+        return all(type(value.get(k)) is type(v) and value[k] == v
+                   for k, v in expected.items())
+
+    limits = {RECEIPT_NAME: 300_000, 'RUN_REPORT.json': 300_000,
+              'REQUEST_ORIGINAL.txt': 40_000, 'MODEL_RESPONSE_ORIGINAL.txt': 300_000,
+              'B143_SOURCE_REVIEW_ONLY.json': 1024 * 1024}
+    files = {name: read(name, limit) for name, limit in limits.items()}
+    receipt = obj(files[RECEIPT_NAME])
+    report = obj(files['RUN_REPORT.json'])
+    common = dict(status='SOURCE_READY_REVIEW_ONLY', sourceVerified=True,
+                  worldContacts=0, worldWrites=0, constructionApproved=False,
+                  executionAllowed=False, artStatus='NOT_REVIEWED',
+                  BuildPlan={'operations': []})
+    require(matches(receipt, dict(common, schema='r125-studio-owned-result-v1',
+                mode='generic-review', modelPostCount=1, automaticRetries=0,
+                loadedModelObserved=True, unloadConfirmed=True,
+                ownedServiceStopConfirmed=True, monitorStopConfirmed=True,
+                projectLockReleased=True, gates=['BLOCKED'] * 9)) and
+            receipt.get('reason') is None, 'Generic run is not settled')
+    require(matches(report, dict(common, schema='mab-generic-review-run-v1')),
+            'Generic report is not review-ready')
+    reported = receipt.get('runPath')
+    require(isinstance(reported, str) and bool(reported) and
+            Path(reported).is_absolute() and not Path(reported).is_symlink() and
+            Path(reported).resolve(strict=True) == root, 'Generic receipt path mismatch')
+    prompt = files['REQUEST_ORIGINAL.txt'].decode('utf-8')
+    model = report.get('model')
+    require(isinstance(model, str) and bool(model.strip()) and
+            model == receipt.get('model') and
+            (expected_model is None or model == expected_model) and
+            (expected_prompt is None or prompt == expected_prompt) and
+            sha(files['REQUEST_ORIGINAL.txt']) == report.get('requestSha256') ==
+            receipt.get('briefSha256'), 'Generic prompt/model mismatch')
+    request_sha = receipt.get('requestSha256')
+    require(isinstance(request_sha, str) and SHA.fullmatch(request_sha) and
+            (expected_request_sha is None or request_sha == expected_request_sha),
+            'Generic request identity mismatch')
+    original = obj(files['MODEL_RESPONSE_ORIGINAL.txt'])
+    source = obj(files['B143_SOURCE_REVIEW_ONLY.json'])
+    require(set(original) == {'design', 'explanation', 'assumptions'} and
+            isinstance(original['design'], dict) and original['design'] == source,
+            'Generic original/source mismatch')
+    with tempfile.TemporaryDirectory(prefix='studio-generic-import-') as temp:
+        filename = Path(temp) / 'B143_SOURCE_REVIEW_ONLY.json'
+        filename.write_bytes(files['B143_SOURCE_REVIEW_ONLY.json'])
+        design = load_design(filename)
+    require(design == source, 'Generic SOURCE loader changed design')
+    if bounds_limit is not None:
+        require(set(bounds_limit) == {'width', 'height', 'depth'} and
+                all(type(bounds_limit[k]) is int and bounds_limit[k] >= 8 and
+                    type(design.get('bounds', {}).get(k)) is int and
+                    design['bounds'][k] <= bounds_limit[k] for k in bounds_limit),
+                'Generic XYZ bounds exceeded')
+    scene = compile_design(design)
+    for key in ('sourceSha256', 'geometrySha256'):
+        digest = scene.get(key)
+        require(isinstance(digest, str) and SHA.fullmatch(digest) and
+                digest == report.get(key) == receipt.get(key), 'Generic B143 mismatch: ' + key)
+    require(type(report.get('voxels')) is int and report['voxels'] > 0 and
+            report['voxels'] == scene.get('stats', {}).get('voxels'),
+            'Generic voxel count mismatch')
+    require(all(read(name, limits[name]) == raw for name, raw in files.items()),
+            'Generic run changed during import')
+    return dict(design=design, scene=scene, report=report, receipt=receipt,
+                reportSha256=sha(files['RUN_REPORT.json']),
+                receiptSha256=sha(files[RECEIPT_NAME]),
+                originalSha256=sha(files['MODEL_RESPONSE_ORIGINAL.txt']),
+                provenance='GENERIC_RECEIPT_NOT_INDEPENDENTLY_ATTESTED',
+                artAdopted=False, constructionApproved=False)
