@@ -9,6 +9,8 @@ $studioData = Join-Path $env:LOCALAPPDATA 'MABStudio'
 $updateRoot = Join-Path $studioData 'auto-update'
 $feedConfig = Join-Path $updateRoot 'trusted-feed.txt'
 $activePath = Join-Path $updateRoot 'active.json'
+$previousPath = Join-Path $updateRoot 'previous.json'
+$script:stagedPointer = $null
 $sourceRoot = Join-Path $updateRoot 'sources'
 $failedPath = Join-Path $updateRoot 'failed.json'
 $feedName = 'MABStudio_Work_Handoff_20261118'
@@ -44,20 +46,55 @@ function Resolve-TrustedFeed {
     return $null
 }
 
-function Read-ActiveSource {
-    if (!(Test-Path -LiteralPath $activePath -PathType Leaf)) { return $PSScriptRoot }
+function Read-AcceptedPointer {
+    param([string]$Path)
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
     try {
-        $current = Get-Content -LiteralPath $activePath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $current = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
         if ([string]$current.schema -cne 'mab-studio-auto-update-state-v1' -or
-            [string]$current.releaseSha -cnotmatch '^[a-f0-9]{40}$') { return $PSScriptRoot }
+            [string]$current.releaseSha -cnotmatch '^[a-f0-9]{40}$' -or
+            [string]$current.sourceFingerprintSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+            [string]$current.releaseSequence -cnotmatch '^[0-9]{10,15}$') { return $null }
         $allowed = [System.IO.Path]::GetFullPath((Join-Path $sourceRoot ([string]$current.releaseSha)))
         if ([System.IO.Path]::GetFullPath([string]$current.sourcePath) -cne $allowed -or
             !(Test-Path -LiteralPath (Join-Path $allowed 'OPEN_MAB_STUDIO.ps1') -PathType Leaf) -or
-            !(Test-Path -LiteralPath (Join-Path $allowed 'RUN_WINDOWS_NATIVE_QA.bat') -PathType Leaf)) {
-            return $PSScriptRoot
+            !(Test-Path -LiteralPath (Join-Path $allowed 'RUN_WINDOWS_NATIVE_QA.bat') -PathType Leaf) -or
+            (Get-StudioSourceFingerprint -Root $allowed) -cne [string]$current.sourceFingerprintSha256) {
+            return $null
         }
-        return $allowed
-    } catch { return $PSScriptRoot }
+        return $current
+    } catch { return $null }
+}
+
+function Write-AcceptedPointer {
+    param([string]$Path, $Pointer)
+    $tempPath = Join-Path $updateRoot ('pointer-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        $Pointer | ConvertTo-Json | Set-Content -LiteralPath $tempPath -Encoding UTF8
+        if (Test-Path -LiteralPath $Path -PathType Leaf) {
+            [System.IO.File]::Replace($tempPath, $Path, $null)
+        } else {
+            [System.IO.File]::Move($tempPath, $Path)
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tempPath) {
+            Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Invoke-AcceptedLaunch {
+    param([string]$Source)
+    # OPEN_MAB_STUDIO.ps1 has its own exit statements. Run in a child host
+    # so a failed startup cannot exit the updater before fallback.
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Source 'OPEN_MAB_STUDIO.ps1') | Out-Host
+    return [int]$LASTEXITCODE
+}
+
+function Mark-FailedRelease {
+    param([string]$Sha)
+    [ordered]@{releaseSha=$Sha;failedAt=(Get-Date).ToUniversalTime().ToString('o')} |
+        ConvertTo-Json | Set-Content -LiteralPath $failedPath -Encoding UTF8
 }
 
 function Test-ReleasePackage {
@@ -99,13 +136,8 @@ function Try-StageUpdate {
         $checksum -cnotmatch '^[a-f0-9]{64}$' -or
         $sequenceText -cnotmatch '^[0-9]{10,15}$') { throw 'RELEASE_MANIFEST_INVALID' }
     $sequence = [Int64]::Parse($sequenceText)
-    if (Test-Path -LiteralPath $activePath -PathType Leaf) {
-        try {
-            $currentRelease = Get-Content -LiteralPath $activePath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ([string]$currentRelease.schema -ceq 'mab-studio-auto-update-state-v1' -and
-                $sequence -le [Int64]$currentRelease.releaseSequence) { return $Current }
-        } catch { }
-    }
+    $currentRelease = Read-AcceptedPointer -Path $activePath
+    if ($null -ne $currentRelease -and $sequence -le [Int64]$currentRelease.releaseSequence) { return $Current }
     if (Test-Path -LiteralPath $failedPath -PathType Leaf) {
         try {
             $failed = Get-Content -LiteralPath $failedPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -144,12 +176,16 @@ function Try-StageUpdate {
     # The updater runs only before the GUI starts; validation is isolated.
     $fingerprint = Get-StudioSourceFingerprint -Root $destination
     Write-Host ('[MAB Studio] Verifying new source ' + $sha.Substring(0,12) + ' with Windows QA...')
+    $priorNoPause = $env:MAB_STUDIO_NO_PAUSE
     $env:MAB_STUDIO_NO_PAUSE = '1'
     # A native .bat emits stdout to PowerShell's success pipeline. If this
     # output escapes the function, $launchFrom becomes an array of log lines
     # instead of the accepted source directory. Keep QA visible, not returned.
-    & (Join-Path $destination 'RUN_WINDOWS_NATIVE_QA.bat') | Out-Host
-    if ($LASTEXITCODE -ne 0) {
+    try {
+        & (Join-Path $destination 'RUN_WINDOWS_NATIVE_QA.bat') | Out-Host
+        $qaExit = $LASTEXITCODE
+    } finally { $env:MAB_STUDIO_NO_PAUSE = $priorNoPause }
+    if ($qaExit -ne 0) {
         [ordered]@{releaseSha=$sha;failedAt=(Get-Date).ToUniversalTime().ToString('o')} |
             ConvertTo-Json | Set-Content -LiteralPath $failedPath -Encoding UTF8
         throw 'WINDOWS_QA_FAILED_FOR_NEW_RELEASE'
@@ -174,13 +210,8 @@ function Try-StageUpdate {
     }
     $pointer = [ordered]@{schema='mab-studio-auto-update-state-v1';releaseSha=$sha;releaseSequence=$sequence;
                            sourcePath=$destination;sourceFingerprintSha256=$fingerprint}
-    $tempPath = Join-Path $updateRoot ('active-' + [Guid]::NewGuid().ToString('N') + '.json')
-    $pointer | ConvertTo-Json | Set-Content -LiteralPath $tempPath -Encoding UTF8
-    Move-Item -LiteralPath $tempPath -Destination $activePath -Force
-    if (Test-Path -LiteralPath $failedPath -PathType Leaf) {
-        Remove-Item -LiteralPath $failedPath -Force -ErrorAction SilentlyContinue
-    }
-    Write-Host ('[MAB Studio] Update accepted: ' + $sha.Substring(0,12))
+    $script:stagedPointer = $pointer
+    Write-Host ('[MAB Studio] Update passed QA; checking actual launch: ' + $sha.Substring(0,12))
     return $destination
 }
 
@@ -196,16 +227,68 @@ if ($ChooseFeed) {
     exit 0
 }
 
-$launchFrom = Read-ActiveSource
+$active = Read-AcceptedPointer -Path $activePath
+$previous = Read-AcceptedPointer -Path $previousPath
+$current = $active
+if ($null -eq $current) { $current = $previous }
+$currentSource = $PSScriptRoot
+if ($null -ne $current) { $currentSource = [string]$current.sourcePath }
+$launchFrom = $currentSource
 try {
     $feed = Resolve-TrustedFeed
     if ($feed) {
         New-Item -ItemType Directory -Force -Path $updateRoot | Out-Null
-        $launchFrom = Try-StageUpdate -Feed $feed -Current $launchFrom
+        $launchFrom = Try-StageUpdate -Feed $feed -Current $currentSource
     }
 } catch {
+    $script:stagedPointer = $null
+    $launchFrom = $currentSource
     Write-Host ('[MAB Studio] Automatic update skipped: ' + $_.Exception.Message)
     Write-Host '[MAB Studio] Previously accepted version remains available.'
 }
-& (Join-Path $launchFrom 'OPEN_MAB_STUDIO.ps1')
-exit $LASTEXITCODE
+
+$exitCode = Invoke-AcceptedLaunch -Source $launchFrom
+if ($exitCode -eq 0) {
+    if ($null -ne $script:stagedPointer) {
+        try {
+            if ($null -ne $current) {
+                Write-AcceptedPointer -Path $previousPath -Pointer $current
+            }
+            Write-AcceptedPointer -Path $activePath -Pointer $script:stagedPointer
+            Remove-Item -LiteralPath $failedPath -Force -ErrorAction SilentlyContinue
+            Write-Host '[MAB Studio] New version launched and selected.'
+        } catch {
+            # A GUI already exists. Never start a second instance on a
+            # pointer-write failure. Retain the old selection for next launch.
+            Write-Host ('[MAB Studio] Selection not saved: ' + $_.Exception.Message)
+        }
+    }
+    exit 0
+}
+
+if ($null -ne $script:stagedPointer) {
+    try { Mark-FailedRelease -Sha $script:stagedPointer.releaseSha } catch { }
+    Write-Host '[MAB Studio] New version failed to launch; trying last accepted version.'
+    if ($launchFrom -cne $currentSource) {
+        $exitCode = Invoke-AcceptedLaunch -Source $currentSource
+        if ($exitCode -eq 0) { exit 0 }
+    }
+} elseif ($null -ne $current) {
+    try { Mark-FailedRelease -Sha $current.releaseSha } catch { }
+}
+# At most one attempt per distinct fallback source. Never rebuild or delete
+# runtime caches, projects, or world data on this path.
+if ($null -ne $previous -and [string]$previous.sourcePath -cne $currentSource -and
+    [string]$previous.sourcePath -cne $launchFrom) {
+    $exitCode = Invoke-AcceptedLaunch -Source ([string]$previous.sourcePath)
+    if ($exitCode -eq 0) {
+        try { Write-AcceptedPointer -Path $activePath -Pointer $previous } catch { }
+        exit 0
+    }
+}
+if ($PSScriptRoot -cne $currentSource -and $PSScriptRoot -cne $launchFrom -and
+    ($null -eq $previous -or $PSScriptRoot -cne [string]$previous.sourcePath)) {
+    $exitCode = Invoke-AcceptedLaunch -Source $PSScriptRoot
+    if ($exitCode -eq 0) { exit 0 }
+}
+exit $exitCode
