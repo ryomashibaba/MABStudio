@@ -939,18 +939,27 @@ class Studio(tk.Tk):
         self._advanced.focus_set()
 
     def _startup(self):
+        from app.startup_engine import startup_engine
         self._update_engine_label()
-        # Open an existing, independently recompiled SOURCE project automatically
-        # on ordinary startup. No provider inference or world access.
-        if self.manager.active_path:
+        if self.busy or self.pending_revision is not None:
+            return
+        def ready(result):
+            self._update_engine_label()
+            if result == 'RECOVERY_HELD':
+                self.caption.set('正常版に復帰できませんでした。作品・履歴は保持しています。')
+                self.refresh_models()
+                return
+            messages = {
+                'INSTALLED': '安全確認済みB143の初期導入完了。',
+                'UPDATED': '審査済みエンジンへ更新しました。',
+                'ROLLED_BACK': '以前の正常版へ復帰しました。',
+                'KEPT_CURRENT': '更新を保留し、現在の正常版を維持しました。',
+            }
+            if result in messages:
+                self.caption.set(messages[result])
             self._restore_last_session()
-        else:
-            def ready(_):
-                self._update_engine_label()
-                self.caption.set('安全確認済みB143の初期導入完了。建築を指示できます。')
-                self._restore_last_session()
-            self._start('初回起動：固定B143を安全確認して導入中',
-                        lambda: self.manager.install(BASELINE_SHA), ready, quiet=True)
+        self._start('起動時：審査済みエンジンと保存作品を確認中',
+                    lambda: startup_engine(self.manager, self.history), ready, quiet=True)
 
     def _restore_last_session(self):
         """Reopen the last approved design without changing history or world.
