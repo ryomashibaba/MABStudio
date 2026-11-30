@@ -27,7 +27,7 @@ class GenericRunImportTests(unittest.TestCase):
                             loadedModelObserved=True, unloadConfirmed=True,
                             ownedServiceStopConfirmed=True, monitorStopConfirmed=True,
                             projectLockReleased=True, gates=['BLOCKED']*9,
-                            requestSha256='d'*64, briefSha256=brief,
+                            requestSha256='d'*64, briefSha256=brief, headSha='c'*40,
                             runPath=str(self.root.resolve()), reason=None)
         self.write('RUN_REPORT.json', self.report)
         self.write(RECEIPT_NAME, self.receipt)
@@ -46,7 +46,8 @@ class GenericRunImportTests(unittest.TestCase):
 
     def test_valid_review(self):
         result = self.read(expected_prompt=self.prompt, expected_model='qwen3:14b',
-                           expected_request_sha='d'*64, bounds_limit=self.design['bounds'])
+                           expected_request_sha='d'*64, bounds_limit=self.design['bounds'],
+                           expected_head='c'*40)
         self.assertEqual(result['design'], self.design)
         self.assertFalse(result['constructionApproved'])
 
@@ -81,6 +82,10 @@ class GenericRunImportTests(unittest.TestCase):
     def test_request_mismatch(self):
         with self.assertRaisesRegex(ValueError, 'identity'):
             self.read(expected_request_sha='e'*64)
+
+    def test_head_mismatch(self):
+        with self.assertRaisesRegex(ValueError, 'HEAD mismatch'):
+            self.read(expected_head='e'*40)
 
     def test_changed_during_compile(self):
         def compile_changed(_):
