@@ -2044,14 +2044,46 @@ class Studio(tk.Tk):
                            expected_head=prepared['headSha'],
                            bounds_limit=prepared['effectiveBoundsLimit'])
 
+        original = (copy.deepcopy(previous['design']) if previous and
+                    previous.get('authoringMode') == GENERIC_AUTHORING_MODE and
+                    (self.current_snapshot or {}).get('revisionId') == expected_head_id and
+                    self.design == previous['design'] else None)
+        scope = normalize_edit_scope(copy.deepcopy(self.edit_scope))
         def work():
-            return read_generic_run(directory,
+            result = read_generic_run(directory,
                 load_design=lambda p: read_external_b143_source(p, allow_v11_shapes=engine_sha == V11_ENGINE_SHA),
-                compile_design=lambda design: run_bridge(engine, design), **binding)
+                compile_design=lambda design: run_bridge(engine, design),
+                expected_previous_design=original, **binding)
+            if result['kind'] == 'revision':
+                if (result['previousScene']['sourceSha256'] != previous['sourceSha256'] or
+                        result['previousScene']['geometrySha256'] != previous['geometrySha256']):
+                    raise StudioError('保存済み汎用作品の再現に失敗しました')
+                result['delta'] = assert_changes_within_scope(result['previousScene'], result['scene'], scope)
+            return result
 
         def done(result):
             if self.manager.active_sha != engine_sha:
                 raise StudioError('B143が受入中に変わりました。汎用生成案は破棄しました')
+            if result['kind'] == 'revision':
+                head = self.history.head()
+                if (head is None or head['revisionId'] != expected_head_id or
+                        (self.current_snapshot or {}).get('revisionId') != expected_head_id or
+                        self.design != original or self.scene is None or
+                        self.scene['geometrySha256'] != previous['geometrySha256']):
+                    raise StudioError('修正元が変化したため、汎用修正案を破棄しました')
+                self.failed_generation = None
+                self.pending_revision = dict(kind='revision', design=result['design'],
+                    scene=result['scene'], delta=result['delta'], parentId=expected_head_id,
+                    expectedHead=expected_head_id, parentGeometrySha256=previous['geometrySha256'],
+                    engineSha=engine_sha, provider='GENERIC_OWNED_REVIEW',
+                    model=result['report']['model'], savedDraftPaths=[], editScope=scope)
+                self.view_mode.set('修正案（未承認）')
+                self._refresh_view()
+                self._refresh_buttons()
+                counts = result['delta']['counts']
+                self.caption.set(f'汎用修正案 | 追加{counts["added"]} / 削除{counts["removed"]} / 交換{counts["replaced"]} | 未承認')
+                self.status.set('修正元・SOURCE・差分を検証しました。承認前の履歴は未変更です。')
+                return
             self._hold_generated_candidate(result['design'], result['scene'],
                 'GENERIC_OWNED_REVIEW', result['report']['model'], expected_head_id)
             self.caption.set('汎用生成結果 | B143合格 | 未承認・未保存')
