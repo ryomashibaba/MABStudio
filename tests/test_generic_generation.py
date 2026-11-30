@@ -1,0 +1,49 @@
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+
+from app.generic_generation import (normalize_xyz, build_args, validate_prepared,
+                                    MODEL, ENDPOINT)
+
+
+class GenericPreparationTests(unittest.TestCase):
+    def test_xyz_order(self):
+        self.assertEqual(normalize_xyz('40','20','50'), dict(width=40,height=20,depth=50))
+        self.assertEqual(build_args('Create a ring', MODEL, normalize_xyz(40,20,50),
+                                   Path('private-run'))[-2:], ['--bounds','40,20,50'])
+
+    def test_invalid_xyz_and_model(self):
+        for value in ('7', '20.5', '', True, -2):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                normalize_xyz(value,20,50)
+        with self.assertRaises(ValueError):
+            build_args('Create a ring','different-model',normalize_xyz(40,20,50),Path('run'))
+
+    def test_exact_request(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'run'
+            prompt = '浮遊する未来的なリングを作る'
+            bounds = normalize_xyz(200,20,50)
+            head = 'a'*40
+            receipt = dict(schema='mab-generic-review-request-v1', mode='creation',
+                purpose='GENERIC_B143_REVIEW', headSha=head, model=MODEL,
+                endpoint=ENDPOINT, maxOutputTokens=4096, modelPostCount=0,
+                briefSha256=hashlib.sha256(prompt.encode()).hexdigest(),
+                effectiveBoundsLimit=dict(width=128,height=20,depth=50),
+                requestSha256='b'*64,resourceEvidenceSha256='c'*64,
+                inputTokenUpperBound=666,outDir=str(path))
+            def check(r):
+                return validate_prepared(r,prompt=prompt,model=MODEL,bounds=bounds,
+                                         out_dir=path,head=head)
+            self.assertEqual(check(receipt),receipt)
+            for key,value in [('modelPostCount',False),('modelPostCount',1),
+                              ('effectiveBoundsLimit',dict(width=128,height=50,depth=20)),
+                              ('outDir',str(path.parent/'other')),('inputTokenUpperBound',12289),
+                              ('requestSha256','invalid'),('headSha','d'*40)]:
+                with self.subTest(key=key,value=value), self.assertRaises(ValueError):
+                    check(dict(receipt, **{key:value}))
+
+
+if __name__ == '__main__':
+    unittest.main()
