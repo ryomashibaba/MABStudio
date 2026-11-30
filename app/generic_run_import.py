@@ -12,7 +12,8 @@ SHA = re.compile(r'[0-9a-f]{64}\Z')
 
 def read_generic_run(directory, *, load_design, compile_design,
                      expected_prompt=None, expected_model=None,
-                     expected_request_sha=None, bounds_limit=None):
+                     expected_request_sha=None, bounds_limit=None,
+                     expected_head=None):
     root = Path(directory)
     if root.is_symlink() or not root.is_dir():
         raise ValueError('Invalid generic run directory')
@@ -89,6 +90,8 @@ def read_generic_run(directory, *, load_design, compile_design,
     require(isinstance(request_sha, str) and SHA.fullmatch(request_sha) and
             (expected_request_sha is None or request_sha == expected_request_sha),
             'Generic request identity mismatch')
+    require(expected_head is None or receipt.get('headSha') == expected_head,
+            'Generic engine HEAD mismatch')
     original = obj(files['MODEL_RESPONSE_ORIGINAL.txt'])
     source = obj(files['B143_SOURCE_REVIEW_ONLY.json'])
     require(set(original) == {'design', 'explanation', 'assumptions'} and
