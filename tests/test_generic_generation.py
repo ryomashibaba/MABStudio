@@ -45,5 +45,36 @@ class GenericPreparationTests(unittest.TestCase):
                     check(dict(receipt, **{key:value}))
 
 
+    def test_revision_args_and_exact_original(self):
+        path = Path('private-run').resolve()
+        source = path.with_name('previous.json')
+        prompt = '岩礁にアーチを追加してください'
+        bounds = normalize_xyz(40,24,40)
+        head = 'a'*40
+        identity = dict(previousSourceSha256='e'*64, previousGeometrySha256='f'*64)
+        receipt = dict(schema='mab-generic-review-request-v1', mode='revision',
+            purpose='GENERIC_B143_REVIEW', headSha=head, model=MODEL,
+            endpoint=ENDPOINT, maxOutputTokens=4096, modelPostCount=0,
+            briefSha256=hashlib.sha256(prompt.encode()).hexdigest(),
+            effectiveBoundsLimit=bounds, requestSha256='b'*64,
+            resourceEvidenceSha256='c'*64, inputTokenUpperBound=1000,
+            outDir=str(path), **identity)
+        self.assertEqual(build_args(prompt,MODEL,bounds,path,previous_source=source)[-2:],
+                         ['--previous-source',str(source)])
+        def check(value, previous=identity):
+            return validate_prepared(value,prompt=prompt,model=MODEL,bounds=bounds,
+                                     out_dir=path,head=head,previous_identity=previous)
+        self.assertEqual(check(receipt), receipt)
+        for value in (dict(receipt,mode='creation'),
+                      dict(receipt,previousSourceSha256='0'*64),
+                      dict(receipt,previousGeometrySha256='0'*64)):
+            with self.assertRaises(ValueError):
+                check(value)
+        with self.assertRaises(ValueError):
+            check(receipt, None)
+        with self.assertRaises(ValueError):
+            check(receipt, dict(previousSourceSha256='bad'))
+
+
 if __name__ == '__main__':
     unittest.main()
