@@ -36,7 +36,7 @@ def save_unapproved_draft(filename, design, metadata, source_sha: str,
         raise StudioError('未承認案の復元情報が不足しています')
     if metadata['draftKind'] not in ('new', 'revision'):
         raise StudioError('未承認案の種類が不正です')
-    if metadata['origin'] not in ('new-ai', 'v11-external', 'offline-sample', 'offline-composition', 'revision'):
+    if metadata['origin'] not in ('new-ai', 'v11-external', 'offline-sample', 'offline-composition', 'offline-detail-edit', 'revision'):
         raise StudioError('未承認案の由来が不正です')
     if metadata['engineSha'] not in PROJECT_ENGINE_SHAS:
         raise StudioError('固定B143 SHAが一致しません')
@@ -113,7 +113,7 @@ def read_unapproved_draft(filename) -> tuple[dict, dict]:
     if metadata.get('engineSha') not in PROJECT_ENGINE_SHAS:
         raise StudioError('固定B143 SHAが一致しません。復元をHOLDしました')
     if (metadata.get('draftKind') not in ('new', 'revision')
-            or metadata.get('origin') not in ('new-ai', 'v11-external', 'offline-sample', 'offline-composition', 'revision')
+            or metadata.get('origin') not in ('new-ai', 'v11-external', 'offline-sample', 'offline-composition', 'offline-detail-edit', 'revision')
             or not all(isinstance(metadata.get(k), str) and _HEX64.fullmatch(metadata[k])
                        for k in ('sourceSha256', 'geometrySha256'))):
         raise StudioError('未承認案の検証情報が不正です')
