@@ -47,6 +47,7 @@ from app.revisions import (GENERIC_AUTHORING_MODE, RevisionStore, compare_scenes
                            assert_changes_within_scope)
 from app.terrain import inspect_mcworld, read_mcworld_terrain, create_overlay_scene
 from app.terrain_context import add_terrain_context
+from app.source_composition import compose_sources
 
 
 class Studio(tk.Tk):
@@ -625,6 +626,9 @@ class Studio(tk.Tk):
             self._creation_actions, text='SOURCEを開く',
             command=self.import_external_v11_source, style='Quiet.TButton')
         self.import_v11_btn.pack(fill='x', pady=(3, 0))
+        self.compose_btn = ttk.Button(self._creation_actions, text='別のSOURCE作品を合成',
+            command=self.compose_source, style='Quiet.TButton', state='disabled')
+        self.compose_btn.pack(fill='x', pady=(3, 0))
         self.open_draft_btn = ttk.Button(
             self._creation_actions, text='保存した未承認案を開く',
             command=self.open_saved_unapproved_draft, style='Quiet.TButton')
@@ -1351,6 +1355,11 @@ class Studio(tk.Tk):
                 and self.manager.active_path else 'disabled')
         self.import_v11_btn.configure(state='normal' if (ready or can_import_draft_result)
                                       and self.manager.active_path else 'disabled')
+        if hasattr(self, 'compose_btn'):
+            self.compose_btn.configure(state='normal' if not self.busy
+                and self.manager.active_path and self.manager.active_sha == V11_ENGINE_SHA
+                and (new_draft or (ready and self.design is not None and self.scene is not None))
+                else 'disabled')
         self.open_draft_btn.configure(state='normal' if ready and self.manager.active_path else 'disabled')
         self.load_btn.configure(state='normal' if ready else 'disabled')
         self.browse_btn.configure(state='normal' if ready else 'disabled')
@@ -2079,10 +2088,106 @@ class Studio(tk.Tk):
             return self._import_generic_run(Path(filename).parent)
         return self._import_v11_filename(filename)
 
+    def compose_source(self):
+        """Create an unapproved union of the displayed work and another SOURCE."""
+        if self.busy or self.manager.active_sha != V11_ENGINE_SHA or self.manager.active_path is None:
+            return
+        draft = self.pending_revision
+        if draft is not None and draft.get('kind') != 'new':
+            return
+        base = draft['design'] if draft is not None else self.design
+        scene = draft['scene'] if draft is not None else self.scene
+        if base is None or scene is None:
+            return
+        try:
+            head = self.history.head()
+            head_id = head['revisionId'] if head else None
+            snapshot = head.get('snapshotSha256') if head else None
+            if draft is not None:
+                if draft.get('engineSha') != self.manager.active_sha or draft.get('expectedHead') != head_id:
+                    raise StudioError('合成元の履歴またはB143が変わりました')
+            elif (head is None or (self.current_snapshot or {}).get('revisionId') != head_id
+                    or base != head['design'] or scene['sourceSha256'] != head['sourceSha256']
+                    or scene['geometrySha256'] != head['geometrySha256']):
+                raise StudioError('合成元の保存履歴と表示作品が一致しません')
+            original = copy.deepcopy(base)
+            original_scene = copy.deepcopy(scene)
+        except (StudioError, OSError, ValueError, KeyError) as exc:
+            messagebox.showerror('作品合成', str(exc), parent=self)
+            return
+        filename = filedialog.askopenfilename(title='追加するB143 SOURCEを選択',
+            filetypes=[('B143 SOURCE JSON', '*.json')], parent=self)
+        if not filename:
+            return
+        try:
+            addition = read_external_b143_source(filename, allow_v11_shapes=True)
+            # Suggested side-by-side placement. User can change all six values.
+            a, b = original['bounds'], addition['bounds']
+            dx = original_scene['bounds']['maxX'] + 2
+            suggested = (min(128, max(a['width'], dx + b['width'])),
+                         min(96, max(a['height'], b['height'])),
+                         min(128, max(a['depth'], b['depth'])))
+        except (StudioError, OSError, ValueError, KeyError, TypeError) as exc:
+            messagebox.showerror('作品合成', str(exc), parent=self)
+            return
+        raw = simpledialog.askstring('作品合成の相対位置とXYZ上限',
+            '追加SOURCEの相対移動 dx,dy,dz ; 合成後のX,Y,Z上限\n'
+            '例: 30,0,0;64,32,64\n最大128,96,128・体積500000。元作品は切断・縮小しません。',
+            initialvalue=f'{dx},0,0;' + ','.join(map(str, suggested)), parent=self)
+        if raw is None:
+            return
+        try:
+            left, right = raw.split(';')
+            offset = tuple(int(v.strip()) for v in left.split(','))
+            bounds = normalize_xyz(*right.split(','))
+        except (ValueError, TypeError):
+            messagebox.showwarning('作品合成', '相対XYZと上限XYZを3整数ずつ入力してください。', parent=self)
+            return
+        if not self._confirm_replace_failed_generation():
+            return
+        engine, engine_sha = self.manager.active_path, self.manager.active_sha
+        def work():
+            def compiler(design):
+                return run_bridge(engine, design)
+            checked = compiler(original)
+            if (checked['sourceSha256'] != original_scene['sourceSha256'] or
+                    checked['geometrySha256'] != original_scene['geometrySha256']):
+                raise StudioError('合成元SOURCEを再現できません')
+            result, combined = compose_sources(original, addition, offset, bounds, compiler)
+            return result, combined, compare_scenes(checked, combined)
+
+        def done(value):
+            current = self.history.head()
+            if (self.manager.active_sha != engine_sha or self.pending_revision is not draft
+                    or (current['revisionId'] if current else None) != head_id
+                    or (current.get('snapshotSha256') if current else None) != snapshot):
+                raise StudioError('合成中に履歴または表示作品が変わりました')
+            result, combined, delta = value
+            if draft is None:
+                self._hold_generated_candidate(result, combined, 'OFFLINE_COMPOSITION', '', head_id)
+            else:
+                if (draft['design'] != original or
+                        draft['scene']['geometrySha256'] != original_scene['geometrySha256']):
+                    raise StudioError('合成元が切り替わりました')
+                draft['previousDraft'] = dict(design=original, scene=original_scene,
+                    provider=draft['provider'], model=draft['model'],
+                    editScope=copy.deepcopy(draft.get('editScope')))
+                draft.update(design=result, scene=combined, delta=delta, editScope=None,
+                             provider='OFFLINE_COMPOSITION', model='')
+                self.edit_scope = None
+                self._update_edit_scope_label()
+            self._generic_prepared_request = None
+            self.view_mode.set('修正案（未承認）')
+            self._refresh_view()
+            self._refresh_buttons()
+            self.caption.set(f'複合作品 | {combined["stats"]["voxels"]:,}セル | 未承認・未施工')
+            self.status.set('SOURCE合成完了。AI推論なし。元作品と保存履歴は未変更です。')
+        self._start('2つのSOURCEを固定B143で合成・照合中', work, done)
+
     @staticmethod
     def _is_generic_new_draft(candidate):
         return (isinstance(candidate, dict) and candidate.get('kind') == 'new'
-                and candidate.get('provider') == 'GENERIC_OWNED_REVIEW')
+                and candidate.get('provider') in ('GENERIC_OWNED_REVIEW', 'OFFLINE_COMPOSITION'))
 
     def _check_generic_draft_base(self, candidate, engine_sha, prepared=None):
         if (not self._is_generic_new_draft(candidate) or self.pending_revision is not candidate
@@ -2280,7 +2385,8 @@ class Studio(tk.Tk):
                 provider=candidate['provider'], model=candidate['model'],
                 editScope=copy.deepcopy(candidate.get('editScope')))
             candidate.update(design=result['design'], scene=result['scene'],
-                delta=result['delta'], editScope=scope, model=result['report']['model'])
+                delta=result['delta'], editScope=scope, model=result['report']['model'],
+                provider='GENERIC_OWNED_REVIEW')
             self._generic_prepared_request = None
             self.edit_scope = copy.deepcopy(scope)
             self.edit_scope_radius.set(str(scope['radius']) if scope else '2')
@@ -2939,7 +3045,7 @@ class Studio(tk.Tk):
             delta = None
             commit_options = ({'expected_head_id': expected_head_id}
                               if expected_head_id is not ... else {})
-            if provider == 'GENERIC_OWNED_REVIEW':
+            if provider in ('GENERIC_OWNED_REVIEW', 'OFFLINE_COMPOSITION'):
                 commit_options['authoring_mode'] = GENERIC_AUTHORING_MODE
             snapshot = self.history.commit(design, scene, engine_commit=self.manager.active_sha,
                                            operation='new', **commit_options)
@@ -3075,7 +3181,7 @@ class Studio(tk.Tk):
         candidate = self.pending_revision
         if self.busy or candidate is None or candidate.get('kind') != 'new':
             return
-        if candidate.get('provider') == 'GENERIC_OWNED_REVIEW':
+        if self._is_generic_new_draft(candidate):
             self.prepare_generic_design(revision=True, draft=True)
             return
         engine = self.manager.active_path
