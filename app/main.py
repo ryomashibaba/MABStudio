@@ -2162,6 +2162,9 @@ class Studio(tk.Tk):
         prepared = getattr(self, '_generic_prepared_request', None)
         binding = {}
         if prepared and Path(prepared['outDir']).resolve() == Path(directory).resolve():
+            if prepared.get('studioDraftRevision'):
+                messagebox.showwarning('未承認案の保護', '準備した未承認の修正元を開いてから読み込んでください。')
+                return False
             binding = dict(expected_request_sha=prepared['requestSha256'],
                            expected_model=prepared['model'],
                            expected_head=prepared['headSha'],
@@ -2319,9 +2322,11 @@ class Studio(tk.Tk):
         if draft:
             try:
                 self._check_generic_draft_base(draft_base, engine_sha)
-                previous = copy.deepcopy(draft_base)
-                previous['sourceSha256'] = previous['scene']['sourceSha256']
-                previous['geometrySha256'] = previous['scene']['geometrySha256']
+                previous = dict(design=copy.deepcopy(draft_base['design']),
+                    expectedHead=draft_base['expectedHead'],
+                    editScope=copy.deepcopy(draft_base.get('editScope')),
+                    sourceSha256=draft_base['scene']['sourceSha256'],
+                    geometrySha256=draft_base['scene']['geometrySha256'])
                 scope = normalize_edit_scope(copy.deepcopy(self.edit_scope or previous.get('editScope')))
                 prompt = self._scope_revision_instruction(prompt, scope)
                 dims = previous['design']['bounds']
