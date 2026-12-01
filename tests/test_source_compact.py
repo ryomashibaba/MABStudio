@@ -5,7 +5,7 @@ import json
 import shutil
 import unittest
 
-from app.core import StudioError
+from app.detail_edit import edit_detail
 from app.revisions import _cells
 from app.source_compact import compact_elements
 from app.source_composition import compose_sources
@@ -90,6 +90,18 @@ class CompactTests(unittest.TestCase):
         self.assertEqual(len(merged['elements']),6)
         self.assertEqual((a,b),(a0,b0))
         print('composition elements:',192,'->',6,'cells:',len(expected),'component bytes:',size(a)+size(b),'merged bytes:',size(merged))
+
+    def test_detail_edit_near_element_limit(self):
+        filler=[part('f'+str(i),'box',origin=[1,1,1],size=[1,1,1]) for i in range(156)]
+        d=source('detail-near-limit',filler+translated(part('light','box','wood',origin=[4,5,5],size=[1,1,1]),3,[2,0,0]))
+        before=compile_design(d)
+        scope=dict(selected=[6,5,5],radius=2,min=[4,3,3],max=[8,7,7])
+        revised,after,delta=edit_detail(d,before,scope,'paint','glow',compile_design)
+        self.assertEqual(len(revised['elements']),160)
+        self.assertEqual(revised['elements'][:159],d['elements'])
+        self.assertEqual(revised['elements'][-1]['repeat'],dict(count=3,offset=[2,0,0]))
+        self.assertEqual(delta['counts']['replaced'],3)
+        self.assertEqual(set(_cells(after)),set(_cells(before)))
 
     def test_no_false_merge_across_cut(self):
         a=part('a','box',origin=[1,1,1],size=[3,3,3])
