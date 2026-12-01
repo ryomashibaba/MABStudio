@@ -8,6 +8,32 @@ import tempfile
 
 RECEIPT_NAME = 'BOUNDED_OWNED_RESULT.json'
 SHA = re.compile(r'[0-9a-f]{64}\Z')
+HEAD = re.compile(r'[0-9a-f]{40}\Z')
+_CONTROL = re.compile(r'[\u0000-\u0008\u000b-\u001f]')
+
+
+def _utf16_length(value):
+    return len(value.encode('utf-16-le', errors='surrogatepass')) // 2
+
+
+def _limited_text(value, maximum):
+    return (isinstance(value, str) and _utf16_length(value) <= maximum
+            and not _CONTROL.search(value))
+
+
+def _same_json(left, right):
+    """JSON identity, preserving object order used by B143's JSON.stringify SHA.
+
+    JSON numbers 1 and 1.0 have the same JavaScript value; booleans do not.
+    The compiler remains responsible for shape validity and number bounds.
+    """
+    if isinstance(left, dict) and isinstance(right, dict):
+        return list(left) == list(right) and all(_same_json(left[k], right[k]) for k in left)
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(_same_json(a, b) for a, b in zip(left, right))
+    if type(left) in (int, float) and type(right) in (int, float):
+        return left == right
+    return type(left) is type(right) and left == right
 
 
 def read_generic_run(directory, *, load_design, compile_design,
@@ -69,7 +95,7 @@ def read_generic_run(directory, *, load_design, compile_design,
         limits['PREVIOUS_SOURCE.json'] = 1024 * 1024
         files['PREVIOUS_SOURCE.json'] = read('PREVIOUS_SOURCE.json', limits['PREVIOUS_SOURCE.json'])
         original_design = obj(files['PREVIOUS_SOURCE.json'])
-        require(original_design == expected_previous_design, 'Generic revision original mismatch')
+        require(_same_json(original_design, expected_previous_design), 'Generic revision original mismatch')
         previous_scene = compile_design(original_design)
         for key, scene_key in [('previousSourceSha256', 'sourceSha256'),
                                ('previousGeometrySha256', 'geometrySha256')]:
@@ -78,7 +104,10 @@ def read_generic_run(directory, *, load_design, compile_design,
                     digest == receipt.get(key) == report.get(key), 'Generic revision original SHA mismatch')
         require(report.get('generationMode') == 'revision', 'Generic revision report mode mismatch')
     else:
-        require(report.get('generationMode') != 'revision', 'Generic creation report mode mismatch')
+        require(report.get('generationMode') in (None, 'creation'), 'Generic creation report mode mismatch')
+        require(not any(key in value for value in (receipt, report)
+                        for key in ('previousSourceSha256', 'previousGeometrySha256')),
+                'Generic creation carries revision identity')
     common = dict(status='SOURCE_READY_REVIEW_ONLY', sourceVerified=True,
                   worldContacts=0, worldWrites=0, constructionApproved=False,
                   executionAllowed=False, artStatus='NOT_REVIEWED',
@@ -107,18 +136,25 @@ def read_generic_run(directory, *, load_design, compile_design,
     require(isinstance(request_sha, str) and SHA.fullmatch(request_sha) and
             (expected_request_sha is None or request_sha == expected_request_sha),
             'Generic request identity mismatch')
-    require(expected_head is None or receipt.get('headSha') == expected_head,
+    head = receipt.get('headSha')
+    require(isinstance(head, str) and HEAD.fullmatch(head) and
+            (expected_head is None or head == expected_head),
             'Generic engine HEAD mismatch')
     original = obj(files['MODEL_RESPONSE_ORIGINAL.txt'])
     source = obj(files['B143_SOURCE_REVIEW_ONLY.json'])
     require(set(original) == {'design', 'explanation', 'assumptions'} and
-            isinstance(original['design'], dict) and original['design'] == source,
+            isinstance(original['design'], dict) and _same_json(original['design'], source),
             'Generic original/source mismatch')
+    explanation, assumptions = original['explanation'], original['assumptions']
+    require(_limited_text(explanation, 800) and _utf16_length(explanation) >= 3 and
+            isinstance(assumptions, list) and len(assumptions) <= 12 and
+            all(_limited_text(item, 250) for item in assumptions),
+            'Generic original proposal metadata mismatch')
     with tempfile.TemporaryDirectory(prefix='studio-generic-import-') as temp:
         filename = Path(temp) / 'B143_SOURCE_REVIEW_ONLY.json'
         filename.write_bytes(files['B143_SOURCE_REVIEW_ONLY.json'])
         design = load_design(filename)
-    require(design == source, 'Generic SOURCE loader changed design')
+    require(_same_json(design, source), 'Generic SOURCE loader changed design')
     if revision:
         require(design.get('id') == expected_previous_design.get('id'), 'Generic revision design ID changed')
     if bounds_limit is not None:
