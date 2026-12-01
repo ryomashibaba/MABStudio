@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import Mock
+from app.generic_generation import generic_hold_message
 
 V11_ENGINE_SHA = 'e' * 40
 GENERIC_AUTHORING_MODE = 'generic'
@@ -114,8 +115,10 @@ class ExecutionTests(unittest.TestCase):
     def test_hold_no_retry(self):
         self.assertTrue(self.launch())
         work, done = self.callbacks()
-        run_prepared_generic.return_value = ({'status': 'HOLD'}, None)
+        run_prepared_generic.return_value = ({'status': 'HOLD', 'reason': 'GENERIC_APPROVAL_DENIED',
+                                              'modelPostCount': 0}, None)
         done(work())
+        self.assertIn('GENERIC_APPROVAL_DENIED', self.s.status.set.call_args.args[0])
         self.s.accept_prepared_generic.assert_not_called()
         self.assertFalse(self.launch())
         run_prepared_generic.assert_called_once()
