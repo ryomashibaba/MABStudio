@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 $studioData = Join-Path $env:LOCALAPPDATA 'MABStudio'
 $updateRoot = Join-Path $studioData 'auto-update'
 $feedConfig = Join-Path $updateRoot 'trusted-feed.txt'
+$portableFeedConfig = Join-Path $updateRoot 'portable-feed.txt'
 $activePath = Join-Path $updateRoot 'active.json'
 $previousPath = Join-Path $updateRoot 'previous.json'
 $script:stagedPointer = $null
@@ -21,6 +22,8 @@ function Resolve-TrustedFeed {
         if ($path -and (Test-Path -LiteralPath $path -PathType Container)) {
             return (Resolve-Path -LiteralPath $path).ProviderPath
         }
+        # Never silently switch a configured feed to another folder.
+        return $null
     }
     # Only predictable Google Drive for desktop mount points are considered.
     # No drive-wide recursive search and no publicly shared Drive links.
@@ -120,6 +123,59 @@ function Test-ReleasePackage {
     } finally { $zip.Dispose() }
 }
 
+function Import-PortablePublisherQA {
+    param([string]$Feed, $Release, [string]$Fingerprint)
+    # An automatically discovered folder name does not grant portable-EXE trust.
+    if (!(Test-Path -LiteralPath $portableFeedConfig -PathType Leaf)) { return $false }
+    $explicitFeed = ([System.IO.File]::ReadAllText($portableFeedConfig,[System.Text.Encoding]::UTF8)).Trim()
+    if ($explicitFeed -cne $Feed) { return $false }
+    if (!$Release.portableArchiveName -and !$Release.portableQaName) { return $false }
+    $prefix = 'MABStudio_v03_' + ([string]$Release.releaseSha).Substring(0,7)
+    if ([string]$Release.portableArchiveName -cne ($prefix + '_Portable_Windows.zip') -or
+        [string]$Release.portableQaName -cne ($prefix + '_Portable_QA.json') -or
+        [string]$Release.portableArchiveSha256 -cnotmatch '^[a-f0-9]{64}$' -or
+        [string]$Release.portableQaSha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'PORTABLE_MANIFEST_INVALID' }
+    $zip = Join-Path $Feed ([string]$Release.portableArchiveName)
+    $qaFile = Join-Path $Feed ([string]$Release.portableQaName)
+    if (!(Test-Path -LiteralPath $zip -PathType Leaf) -or !(Test-Path -LiteralPath $qaFile -PathType Leaf)) {
+        throw 'PORTABLE_ASSETS_NOT_SYNCED'
+    }
+    if ((Get-Item -LiteralPath $qaFile).Length -gt 4096 -or
+        (Get-Item -LiteralPath $zip).Length -gt 2GB -or
+        (Get-StudioFileSha256 -Path $qaFile) -cne [string]$Release.portableQaSha256) {
+        throw 'PORTABLE_QA_DIGEST_OR_SIZE_INVALID'
+    }
+    $qa = Get-Content -LiteralPath $qaFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($qa.schema -cne 'mab-studio-windows-native-acceptance-v1' -or
+        $qa.evidenceOrigin -cne 'PUBLISHER_WINDOWS_QA' -or
+        $qa.outcome -cne 'PASS_WINDOWS_NATIVE_SOURCE_AND_TEST_DOUBLE_ONLY' -or
+        $qa.stage -cne 'COMPLETE' -or
+        $qa.portableZipNativeSelfCheck -cne 'PASS_EXTRACTED_EXE_SYNTHETIC_3128' -or
+        $qa.portableZipSourceGui -cne 'PASS_EXTRACTED_EXE_PINNED_B143_NATIVE_GUI' -or
+        $qa.thirdPartyLicenseFilesIncluded -isnot [bool] -or !$qa.thirdPartyLicenseFilesIncluded -or
+        $qa.sourceFingerprintSha256 -cne $Fingerprint -or
+        $qa.previewZipSha256 -cne [string]$Release.portableArchiveSha256 -or
+        $qa.previewZipBytes -ne (Get-Item -LiteralPath $zip).Length) { throw 'PORTABLE_QA_SOURCE_MISMATCH' }
+    $diagnostics = Join-Path $studioData 'diagnostics'
+    New-Item -ItemType Directory -Force -Path $diagnostics | Out-Null
+    $stage = Join-Path $diagnostics ('portable-stage-' + [Guid]::NewGuid().ToString('N'))
+    $target = Join-Path $diagnostics ('windows-native-publisher-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    try {
+        $localZip = Join-Path $stage 'MABStudio-Windows-Native-Preview.zip'
+        Copy-Item -LiteralPath $zip -Destination $localZip
+        if ((Get-StudioFileSha256 -Path $localZip) -cne $qa.previewZipSha256) {
+            throw 'PORTABLE_ARCHIVE_HASH_MISMATCH'
+        }
+        $qa | Add-Member -NotePropertyName previewZip -NotePropertyValue (Join-Path $target 'MABStudio-Windows-Native-Preview.zip') -Force
+        $qa | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'WINDOWS_NATIVE_QA.json') -Encoding UTF8
+        Move-Item -LiteralPath $stage -Destination $target
+        return $true
+    } finally {
+        if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    }
+}
+
 function Try-StageUpdate {
     param([string]$Feed, [string]$Current)
     $manifestPath = Join-Path $Feed 'STUDIO_RELEASE.json'
@@ -175,6 +231,13 @@ function Try-StageUpdate {
     # Do not execute a different build during active local-model inference.
     # The updater runs only before the GUI starts; validation is isolated.
     $fingerprint = Get-StudioSourceFingerprint -Root $destination
+    $portable = Import-PortablePublisherQA -Feed $Feed -Release $release -Fingerprint $fingerprint
+    if ($portable) {
+        $script:stagedPointer = [ordered]@{schema='mab-studio-auto-update-state-v1';releaseSha=$sha;releaseSequence=$sequence;
+                           sourcePath=$destination;sourceFingerprintSha256=$fingerprint}
+        Write-Host '[MAB Studio] Publisher QA verified; checking packaged runtime on this PC (no rebuild).'
+        return $destination
+    }
     Write-Host ('[MAB Studio] Verifying new source ' + $sha.Substring(0,12) + ' with Windows QA...')
     $priorNoPause = $env:MAB_STUDIO_NO_PAUSE
     $env:MAB_STUDIO_NO_PAUSE = '1'
@@ -218,10 +281,12 @@ function Try-StageUpdate {
 if ($ChooseFeed) {
     Add-Type -AssemblyName System.Windows.Forms
     $dialog = New-Object System.Windows.Forms.FolderBrowserDialog
-    $dialog.Description = 'Google Driveで同期されるMABStudio_Work_Handoff_20261118フォルダを選択'
+    $dialog.Description = '信頼する配布元の更新フォルダを選択（検証済みEXEの起動を許可します）'
     if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
         New-Item -ItemType Directory -Force -Path $updateRoot | Out-Null
-        [System.IO.File]::WriteAllText($feedConfig,$dialog.SelectedPath,[System.Text.Encoding]::UTF8)
+        $selectedFeed = (Resolve-Path -LiteralPath $dialog.SelectedPath).ProviderPath
+        [System.IO.File]::WriteAllText($feedConfig,$selectedFeed,[System.Text.Encoding]::UTF8)
+        [System.IO.File]::WriteAllText($portableFeedConfig,$selectedFeed,[System.Text.Encoding]::UTF8)
         Write-Host '[MAB Studio] Trusted update folder recorded. No update installed yet.'
     }
     exit 0
