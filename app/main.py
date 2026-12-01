@@ -597,6 +597,10 @@ class Studio(tk.Tk):
         self.generic_prepare_btn = ttk.Button(self._creation_actions,
             text='汎用設計を準備（XYZ指定・推論なし）', command=self.prepare_generic_design)
         self.generic_prepare_btn.pack(fill='x', pady=(0, 3))
+        self.generic_accept_btn = ttk.Button(self._creation_actions,
+            text='準備した汎用結果を読み込む', command=self.accept_prepared_generic,
+            state='disabled')
+        self.generic_accept_btn.pack(fill='x', pady=(0, 3))
         self._creation_note = ttk.Label(self._creation_actions,
                   text='生成ボタンでローカルAIへ1回送信します。結果は未承認案として表示し、保存は別操作です。',
                   style='Muted.TLabel', wraplength=320)
@@ -1330,6 +1334,13 @@ class Studio(tk.Tk):
             self.generic_prepare_btn.configure(state='normal' if ready and self.manager.active_path else 'disabled')
         can_import_draft_result = (not self.busy and self._is_generic_new_draft(self.pending_revision)
             and bool((getattr(self, '_generic_prepared_request', None) or {}).get('studioDraftRevision')))
+        if hasattr(self, 'generic_accept_btn'):
+            prepared = getattr(self, '_generic_prepared_request', None)
+            compatible = bool(prepared and (
+                can_import_draft_result if prepared.get('studioDraftRevision') else ready))
+            self.generic_accept_btn.configure(
+                state='normal' if compatible and self.manager.active_sha == V11_ENGINE_SHA
+                and self.manager.active_path else 'disabled')
         self.import_v11_btn.configure(state='normal' if (ready or can_import_draft_result)
                                       and self.manager.active_path else 'disabled')
         self.open_draft_btn.configure(state='normal' if ready and self.manager.active_path else 'disabled')
@@ -2077,8 +2088,38 @@ class Studio(tk.Tk):
         if prepared is not None and (prepared.get('studioDraftRevision') is not True
                 or prepared.get('mode') != 'revision' or prepared.get('studioParentId') != head_id
                 or candidate['scene']['sourceSha256'] != prepared.get('previousSourceSha256')
+                or prepared.get('studioExpectedHead') != head_id
+                or prepared.get('studioExpectedHeadSnapshotSha256') !=
+                    (head.get('snapshotSha256') if head else None)
                 or candidate['scene']['geometrySha256'] != prepared.get('previousGeometrySha256')):
             raise StudioError('準備した修正要求と現在の未承認案が一致しません')
+
+    def accept_prepared_generic(self):
+        """Import the current request's settled receipt; never launch inference."""
+        if self.busy:
+            return False
+        prepared = getattr(self, '_generic_prepared_request', None)
+        if not prepared or self.manager.active_sha != V11_ENGINE_SHA or self.manager.active_path is None:
+            return False
+        draft = prepared.get('studioDraftRevision') is True
+        if draft:
+            if not self._is_generic_new_draft(self.pending_revision):
+                return False
+        elif self.pending_revision is not None:
+            return False
+        directory = Path(prepared['outDir'])
+        # Missing receipt means no settled result is available. Do not scan
+        # unrelated runs, infer success from SOURCE alone, or retry the owner.
+        receipt = directory / GENERIC_RECEIPT_NAME
+        if directory.is_symlink() or receipt.is_symlink():
+            messagebox.showerror('汎用結果を保護', '成果フォルダまたはレシートがリンクです。')
+            return False
+        if not receipt.is_file():
+            self.status.set('完了レシートがまだありません。承認・実行後に再度読み込んでください。推論は開始していません。')
+            return False
+        if draft:
+            return self._import_generic_draft_run(directory)
+        return self._import_generic_run(directory)
 
     def _import_generic_draft_run(self, directory):
         """Apply one settled external owned revision to the current NEW draft."""
@@ -2159,11 +2200,16 @@ class Studio(tk.Tk):
         # When this run belongs to the current Studio preparation, bind the
         # imported receipt to that exact request. Older external review runs
         # remain importable as offline, independently unverified candidates.
-        prepared = getattr(self, '_generic_prepared_request', None)
+        prepared = copy.deepcopy(getattr(self, '_generic_prepared_request', None))
         binding = {}
         if prepared and Path(prepared['outDir']).resolve() == Path(directory).resolve():
             if prepared.get('studioDraftRevision'):
                 messagebox.showwarning('未承認案の保護', '準備した未承認の修正元を開いてから読み込んでください。')
+                return False
+            if (prepared.get('studioExpectedHead') != expected_head_id or
+                    prepared.get('studioExpectedHeadSnapshotSha256') !=
+                    (previous.get('snapshotSha256') if previous else None)):
+                messagebox.showwarning('履歴保護', '要求準備時から承認済み履歴が変わりました。')
                 return False
             binding = dict(expected_request_sha=prepared['requestSha256'],
                            expected_model=prepared['model'],
@@ -2199,6 +2245,13 @@ class Studio(tk.Tk):
         def done(result):
             if self.manager.active_sha != engine_sha:
                 raise StudioError('B143が受入中に変わりました。汎用生成案は破棄しました')
+            if binding:
+                current = self.history.head()
+                if (getattr(self, '_generic_prepared_request', None) != prepared or
+                        (current['revisionId'] if current else None) != prepared['studioExpectedHead'] or
+                        (current.get('snapshotSha256') if current else None) !=
+                        prepared['studioExpectedHeadSnapshotSha256']):
+                    raise StudioError('受入中に要求または承認済み履歴が変わりました')
             if result['kind'] == 'revision':
                 head = self.history.head()
                 if (head is None or head['revisionId'] != expected_head_id or
@@ -2212,6 +2265,11 @@ class Studio(tk.Tk):
                     expectedHead=expected_head_id, parentGeometrySha256=previous['geometrySha256'],
                     engineSha=engine_sha, provider='GENERIC_OWNED_REVIEW',
                     model=result['report']['model'], savedDraftPaths=[], editScope=scope)
+                self.edit_scope = copy.deepcopy(scope)
+                self.edit_scope_radius.set(str(scope['radius']) if scope else '2')
+                self._update_edit_scope_label()
+                if binding:
+                    self._generic_prepared_request = None
                 self.view_mode.set('修正案（未承認）')
                 self._refresh_view()
                 self._refresh_buttons()
@@ -2221,9 +2279,12 @@ class Studio(tk.Tk):
                 return
             self._hold_generated_candidate(result['design'], result['scene'],
                 'GENERIC_OWNED_REVIEW', result['report']['model'], expected_head_id)
+            if binding:
+                self._generic_prepared_request = None
+                self._refresh_buttons()
             self.caption.set('汎用生成結果 | B143合格 | 未承認・未保存')
             self.status.set('完了レシート・原回答・SOURCEを照合し3D表示しました。'
-                            '未承認案を保存できます。汎用AI修正は承認付き実行の接続確認待ちです。')
+                            '未承認案を保存・修正準備できます。真正実行には個別承認が必要です。')
         self._start('汎用生成の完了成果を固定B143で再検証', work, done)
         return True
 
@@ -2319,6 +2380,13 @@ class Studio(tk.Tk):
         engine = self.manager.active_path
         engine_sha = self.manager.active_sha
         initial = '128,96,128'
+        try:
+            saved_head = self.history.head()
+            expected_head = saved_head['revisionId'] if saved_head else None
+            expected_snapshot = saved_head.get('snapshotSha256') if saved_head else None
+        except (StudioError, OSError, ValueError, KeyError) as exc:
+            messagebox.showerror('履歴保護', str(exc))
+            return
         if draft:
             try:
                 self._check_generic_draft_base(draft_base, engine_sha)
@@ -2336,7 +2404,7 @@ class Studio(tk.Tk):
                 return
         elif revision:
             try:
-                previous = self.history.head()
+                previous = saved_head
                 if (engine is None or previous is None or
                         previous.get('authoringMode') != GENERIC_AUTHORING_MODE or
                         (self.current_snapshot or {}).get('revisionId') != previous['revisionId'] or
@@ -2377,6 +2445,12 @@ class Studio(tk.Tk):
         def done(prepared):
             if self.manager.active_sha != engine_sha or self.manager.active_path is None:
                 raise StudioError('準備中にB143が変わりました。実行しないでください。')
+            current_head = self.history.head()
+            if ((current_head['revisionId'] if current_head else None) != expected_head or
+                    (current_head.get('snapshotSha256') if current_head else None) != expected_snapshot):
+                raise StudioError('準備中に承認済み履歴が変わりました。実行しないでください。')
+            prepared['studioExpectedHead'] = expected_head
+            prepared['studioExpectedHeadSnapshotSha256'] = expected_snapshot
             if draft:
                 if self.pending_revision is not draft_base:
                     raise StudioError('準備中に未承認案が切り替わりました')
@@ -3282,7 +3356,8 @@ class Studio(tk.Tk):
             'engineSha': draft['engineSha'],
             'expectedHead': draft.get('expectedHead'),
             'expectedHeadSnapshotSha256': head.get('snapshotSha256') if head else None,
-            'editScope': copy.deepcopy(self.edit_scope),
+            'editScope': copy.deepcopy(draft.get('editScope') if draft.get('kind') == 'revision'
+                                       else self.edit_scope),
             'provider': str(draft.get('provider', ''))[:80],
             'model': str(draft.get('model', ''))[:180],
         }
