@@ -5,6 +5,7 @@ from uuid import uuid4
 from app.core import StudioError
 from app.revisions import _cells
 from app.source_transform import transform_source
+from app.source_compact import compact_elements
 
 
 def compose_sources(base, addition, offset, bounds, compile_design, *, rotation=0, mirror=False):
@@ -33,8 +34,6 @@ def compose_sources(base, addition, offset, bounds, compile_design, *, rotation=
         expected[target] = material
     if len(expected) > 160000:
         raise StudioError('合成後のセル数が現行B143の上限を超えています')
-    if len(base['elements']) + len(addition['elements']) > 160:
-        raise StudioError('合成後の要素数が現行B143の上限を超えています')
     result = deepcopy(base)
     result.update(id='composition-' + uuid4().hex, title='複合作品',
                   brief='独立したSOURCEを相対位置で合成した未施工作品。', bounds=dict(bounds))
@@ -46,6 +45,10 @@ def compose_sources(base, addition, offset, bounds, compile_design, *, rotation=
             if key in element:
                 element[key] = [v + offset[i] for i, v in enumerate(element[key])]
         result['elements'].append(element)
+    # This is a NEW offline composition, not a rewrite of either input.
+    result['elements'] = compact_elements(result['elements'])
+    if len(result['elements']) > 160:
+        raise StudioError('合成後の要素数が現行B143の上限を超えています')
     # Source-level cuts are ordered globally. The independently compiled
     # union must equal the real combined result, including material identity.
     scene = compile_design(result)
