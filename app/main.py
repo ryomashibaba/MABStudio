@@ -23,6 +23,8 @@ from app.native_viewer import NativeViewerError, NativeVoxelPreview, native_depe
 from app.windows_dpi import enable_windows_dpi_awareness
 from app.preferences import read_local_choice, save_local_choice
 from app.model_catalog import read_model_catalog, describe_model
+from app.model_advisor import (GIB, compare_models, default_installed_model,
+                               hardware_text, inspect_hardware)
 from app.project_io import (export_verified_source, save_unapproved_draft,
                             read_unapproved_draft)
 from app.v11_source_import import read_external_b143_source
@@ -563,6 +565,9 @@ class Studio(tk.Tk):
         ttk.Label(self._model_controls, textvariable=self.model_details,
                   style='Muted.TLabel', wraplength=320).pack(anchor='w', pady=(0, 5))
         self.model.trace_add('write', self._update_model_details)
+        self.model_advisor_btn = ttk.Button(self._model_controls, text='PC性能・モデル比較',
+            command=self.show_model_advisor, style='Quiet.TButton')
+        self.model_advisor_btn.pack(anchor='w', pady=(0, 4))
         self.unload_btn = ttk.Button(self._model_controls, text='選択モデルをアンロード',
                                      command=self.unload_selected_model,
                                      style='Quiet.TButton')
@@ -1395,6 +1400,8 @@ class Studio(tk.Tk):
                                     text='軽量3Dに切替' if isinstance(self.preview, NativeVoxelPreview) else '高精細3D（アプリ内）')
         self.unload_btn.configure(state='normal' if not self.busy and bool(self.model.get().strip()) else 'disabled')
         self.models_btn.configure(state='normal' if not self.busy else 'disabled')
+        if hasattr(self, 'model_advisor_btn'):
+            self.model_advisor_btn.configure(state='disabled' if self.busy else 'normal')
         self.model_box.configure(state='normal' if not self.busy else 'disabled')
         self.provider_box.configure(state='readonly' if not self.busy else 'disabled')
         if self.pending_revision is not None and not self._reviewbar_visible:
@@ -1820,13 +1827,109 @@ class Studio(tk.Tk):
             self._update_model_details()
             chosen=self.model.get().strip()
             if names and not chosen:
-                self.model.set(names[0])
-                self._remember_model_choice()
+                preferred = default_installed_model(provider, names)
+                if preferred:
+                    self.model.set(preferred)
+                    self._remember_model_choice()
+                else:
+                    self.status.set('現行汎用実行候補がありません。PC性能・モデル比較から明示的に選択してください。')
+                    return
             elif names and chosen not in names:
                 self.status.set('以前のモデル '+chosen[:45]+' が現在の一覧にありません。使うモデルを選び直してください。')
                 return
             self.status.set(f'{provider}: {len(names)}件のモデルを取得。一覧には未ロードも含まれます。ファイル容量は必要RAM/VRAMではありません。')
         self._start(provider+'のモデル一覧を取得中',lambda:read_model_catalog(provider),done,quiet=True)
+
+    def show_model_advisor(self):
+        """Inspect local hardware and the installed catalog without model loading."""
+        if self.busy or self._closed:
+            return
+        provider = self.llm_provider.get()
+        def work():
+            hardware = inspect_hardware()
+            try:
+                return hardware, read_model_catalog(provider), ''
+            except (StudioError, OSError, ValueError, TypeError, KeyError) as exc:
+                return hardware, {}, str(exc)[:200]
+
+        def done(result):
+            if self._closed or self.llm_provider.get() != provider:
+                return
+            hardware, catalog, note = result
+            self._model_catalog = catalog
+            self._model_catalog_provider = provider
+            self.model_box['values'] = list(catalog)
+            self._update_model_details()
+            rows = compare_models(provider, catalog, hardware)
+            popup = tk.Toplevel(self)
+            popup.title('PC性能・ローカルAIモデル比較')
+            popup.geometry('1000x530')
+            popup.minsize(600, 400)
+            popup.transient(self)
+            body = ttk.Frame(popup, padding=12)
+            body.pack(fill='both', expand=True)
+            ttk.Label(body, text=hardware_text(hardware), justify='left',
+                      wraplength=850).pack(fill='x', pady=(0, 10))
+            if note or not rows:
+                ttk.Label(body, text=(provider + '：モデル情報未取得。' + note)
+                          if note else provider + '：利用可能なモデル一覧は空です。',
+                          wraplength=850).pack(fill='x', pady=(0, 6))
+            table_frame = ttk.Frame(body)
+            table_frame.pack(fill='both', expand=True)
+            columns = ('name', 'size', 'parameters', 'quantization', 'route', 'comparison')
+            table = ttk.Treeview(table_frame, columns=columns, show='headings',
+                                 selectmode='browse')
+            for column, title, width in zip(columns,
+                    ('モデル', '容量 GiB', 'パラメータ', '量子化', '汎用実行', '容量の比較'),
+                    (180, 85, 95, 85, 195, 270)):
+                table.heading(column, text=title)
+                table.column(column, width=width, stretch=False)
+            vs = ttk.Scrollbar(table_frame, orient='vertical', command=table.yview)
+            hs = ttk.Scrollbar(table_frame, orient='horizontal', command=table.xview)
+            table.configure(yscrollcommand=vs.set, xscrollcommand=hs.set)
+            table.grid(row=0, column=0, sticky='nsew')
+            vs.grid(row=0, column=1, sticky='ns')
+            hs.grid(row=1, column=0, sticky='ew')
+            table_frame.rowconfigure(0, weight=1)
+            table_frame.columnconfigure(0, weight=1)
+            for index, row in enumerate(rows):
+                size = row['sizeBytes']
+                table.insert('', 'end', iid=str(index), values=(
+                    row['name'], f'{size/GIB:.1f}' if size is not None else '不明',
+                    row['parameters'] or '不明', row['quantization'] or '不明',
+                    row['route'], row['comparison']))
+                if row['name'] == self.model.get().strip():
+                    table.selection_set(str(index))
+                    table.see(str(index))
+
+            def apply():
+                selected = table.selection()
+                if not selected:
+                    return
+                if (self.busy or self._closed or self.llm_provider.get() != provider
+                        or self._model_catalog_provider != provider or self._model_catalog != catalog):
+                    messagebox.showwarning('モデル比較', '現在のモデル一覧が変わりました。比較を開き直してください。', parent=popup)
+                    return
+                row = rows[int(selected[0])]
+                if not row['baseline'] and not messagebox.askyesno(
+                        '汎用実行未対応', 'このモデルは汎用生成・修正の実行候補として未検証です。'
+                        '選択だけ保存しますか？推論は開始しません。', parent=popup):
+                    return
+                try:
+                    save_local_choice(self.manager.root, provider, row['name'])
+                except (StudioError, OSError, ValueError) as exc:
+                    messagebox.showerror('モデル設定', str(exc), parent=popup)
+                    return
+                self.model.set(row['name'])
+                self.status.set('モデル選択のみ保存しました。自動ロード・推論はしていません。')
+                popup.destroy()
+
+            buttons = ttk.Frame(body)
+            buttons.pack(fill='x', pady=(8, 0))
+            ttk.Button(buttons, text='閉じる', command=popup.destroy).pack(side='right')
+            ttk.Button(buttons, text='選択したモデルを使う（設定のみ）', command=apply,
+                       state='normal' if rows else 'disabled').pack(side='right', padx=(0, 8))
+        self._start('PC性能とモデル一覧を読取中（推論なし）', work, done)
 
     def unload_selected_model(self):
         # A click targets one exact loaded model, never every loaded model.
@@ -1852,8 +1955,10 @@ class Studio(tk.Tk):
             if self.llm_provider.get() == provider and report['models']:
                 self.model_box['values'] = report['models']
                 if not self.model.get().strip():
-                    self.model.set(report['models'][0])
-                    self._remember_model_choice()
+                    preferred = default_installed_model(provider, report['models'])
+                    if preferred:
+                        self.model.set(preferred)
+                        self._remember_model_choice()
             messagebox.showinfo('MAB Studio 接続診断（読み取りのみ）', readiness_text(report))
             self.status.set('接続診断完了：MAB / Node / ローカルAIのみ。Minecraft未接続。')
         self._start('MAB SOURCEとローカルAIの読み取り診断中',
