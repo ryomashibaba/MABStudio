@@ -416,7 +416,10 @@ class Studio(tk.Tk):
                            'max': [value+radius for value in center]}
         self.edit_scope = normalize_edit_scope(self.edit_scope)
         if self.pending_revision is not None:
+            if self.pending_revision.get('editScope') != self.edit_scope:
+                self.pending_revision.pop('savedDraftSourceSha', None)
             self.pending_revision['editScope'] = copy.deepcopy(self.edit_scope)
+            self._refresh_buttons()
         if isinstance(self.preview, NativeVoxelPreview):
             self.preview.set_edit_pick_mode(False)
             self.preview.set_edit_scope(self.edit_scope)
@@ -448,7 +451,10 @@ class Studio(tk.Tk):
                 'selected': center, 'radius': radius,
                 'min': [v-radius for v in center], 'max': [v+radius for v in center]})
             if self.pending_revision is not None:
+                if self.pending_revision.get('editScope') != self.edit_scope:
+                    self.pending_revision.pop('savedDraftSourceSha', None)
                 self.pending_revision['editScope'] = copy.deepcopy(self.edit_scope)
+                self._refresh_buttons()
             if isinstance(self.preview, NativeVoxelPreview):
                 self.preview.set_edit_scope(self.edit_scope)
             self._update_edit_scope_label()
@@ -471,7 +477,10 @@ class Studio(tk.Tk):
             return
         self.edit_scope = None
         if self.pending_revision is not None:
+            if self.pending_revision.get('editScope') is not None:
+                self.pending_revision.pop('savedDraftSourceSha', None)
             self.pending_revision['editScope'] = None
+            self._refresh_buttons()
         if isinstance(self.preview, NativeVoxelPreview):
             self.preview.set_edit_pick_mode(False)
             self.preview.set_edit_scope(None)
@@ -2336,6 +2345,7 @@ class Studio(tk.Tk):
                         editScope=copy.deepcopy(candidate.get('editScope')))
                     candidate.update(design=revised, scene=after, delta=delta, editScope=scope,
                                      provider='OFFLINE_DETAIL_EDIT', model='')
+                    candidate.pop('savedDraftSourceSha', None)
                 self._generic_prepared_request = None
                 self.edit_scope = copy.deepcopy(scope)
                 self._update_edit_scope_label()
@@ -2448,6 +2458,7 @@ class Studio(tk.Tk):
                     editScope=copy.deepcopy(draft.get('editScope')))
                 draft.update(design=result, scene=combined, delta=delta, editScope=None,
                              provider='OFFLINE_COMPOSITION', model='')
+                draft.pop('savedDraftSourceSha', None)
                 self.edit_scope = None
                 self._update_edit_scope_label()
             self._generic_prepared_request = None
@@ -2661,6 +2672,7 @@ class Studio(tk.Tk):
             candidate.update(design=result['design'], scene=result['scene'],
                 delta=result['delta'], editScope=scope, model=result['report']['model'],
                 provider='GENERIC_OWNED_REVIEW')
+            candidate.pop('savedDraftSourceSha', None)
             self._generic_prepared_request = None
             self.edit_scope = copy.deepcopy(scope)
             self.edit_scope_radius.set(str(scope['radius']) if scope else '2')
@@ -3458,6 +3470,7 @@ class Studio(tk.Tk):
             self.edit_scope = copy.deepcopy(edit_scope)
             candidate['provider'] = provider
             candidate['model'] = model
+            candidate.pop('savedDraftSourceSha', None)
             self.view_mode.set('修正案（未承認）')
             self._refresh_view(preserve_camera=True)
             self._refresh_buttons()
@@ -3527,6 +3540,8 @@ class Studio(tk.Tk):
             self.edit_scope_radius.set(str(self.edit_scope['radius']) if self.edit_scope else '2')
             self._update_edit_scope_label()
             del candidate['previousDraft']  # One step back; no hidden redo chain.
+            # Even identical SOURCE can have different persisted Undo metadata.
+            candidate.pop('savedDraftSourceSha', None)
             candidate['delta'] = None
             self._generic_prepared_request = None
             self.view_mode.set('修正案（未承認）')

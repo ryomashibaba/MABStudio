@@ -140,3 +140,63 @@ def test_saved_draft_stops_when_approved_head_has_changed(studio, monkeypatch):
     assert app.pending_revision is None
     assert app.history.head()['revisionId'] == before
     assert path.exists()
+
+
+def test_saved_new_draft_scope_changes_require_resave(studio, monkeypatch):
+    app, _ = studio
+    monkeypatch.setattr(studio_main.messagebox, 'showinfo', lambda *a, **k: None)
+    monkeypatch.setattr(studio_main, 'run_bridge', lambda _, d: _scene(d))
+    design = example_library()
+    scene = _scene(design)
+    head = app.history.head()
+    app._hold_generated_candidate(design, scene, 'GENERIC_OWNED_REVIEW', 'qwen3:14b',
+                                  head['revisionId'])
+    app.export_draft_source(); _complete(app)
+    draft = app.pending_revision
+    assert draft['savedDraftSourceSha'] == scene['sourceSha256']
+    app._on_edit_cell_picked((2, 3, 4))
+    assert 'savedDraftSourceSha' not in draft
+    assert '未保存' in app.reviewbar_label.cget('text')
+    prompts = []
+    monkeypatch.setattr(studio_main.messagebox, 'askyesno',
+                        lambda title, message, **kw: prompts.append(message) or False)
+    app.request_close()
+    assert '未保存の案' in prompts[-1]
+    app.export_draft_source(); _complete(app)
+    assert draft['savedDraftSourceSha'] == scene['sourceSha256']
+    app.edit_scope_radius.set('3')
+    app._update_edit_scope_radius()
+    assert 'savedDraftSourceSha' not in draft
+    app.export_draft_source(); _complete(app)
+    app.clear_edit_scope()
+    assert 'savedDraftSourceSha' not in draft
+    app.export_draft_source(); _complete(app)
+    latest = draft['savedDraftPaths'][-1]
+    assert read_unapproved_draft(latest)[1]['editScope'] is None
+    assert app.history.head() == head
+
+
+def test_saved_same_source_undo_requires_resave(studio, monkeypatch):
+    app, _ = studio
+    monkeypatch.setattr(studio_main.messagebox, 'showinfo', lambda *a, **k: None)
+    monkeypatch.setattr(studio_main, 'run_bridge', lambda _, d: _scene(d))
+    design = example_library()
+    scene = _scene(design)
+    head = app.history.head()
+    app._hold_generated_candidate(design, scene, 'GENERIC_OWNED_REVIEW', 'qwen3:14b',
+                                  head['revisionId'])
+    draft = app.pending_revision
+    draft['previousDraft'] = dict(design=copy.deepcopy(design), scene=copy.deepcopy(scene),
+                                 provider='GENERIC_OWNED_REVIEW', model='qwen3:14b',
+                                 editScope=None)
+    app.export_draft_source(); _complete(app)
+    old_path = draft['savedDraftPaths'][-1]
+    assert 'previousDraft' in read_unapproved_draft(old_path)[1]
+    app.undo_unapproved_draft(); _complete(app)
+    assert draft['scene']['sourceSha256'] == scene['sourceSha256']
+    assert 'previousDraft' not in draft
+    assert 'savedDraftSourceSha' not in draft
+    app.export_draft_source(); _complete(app)
+    assert 'previousDraft' not in read_unapproved_draft(draft['savedDraftPaths'][-1])[1]
+    assert 'previousDraft' in read_unapproved_draft(old_path)[1]
+    assert app.history.head() == head
