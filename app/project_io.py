@@ -18,6 +18,34 @@ def _canonical_sha256(value) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _validate_previous_draft(record):
+    """One optional SOURCE-only undo record, not a second history or scene."""
+    if not isinstance(record, dict) or set(record) != {
+            'design', 'sourceSha256', 'geometrySha256', 'provider', 'model', 'editScope'}:
+        raise StudioError('修正前の未承認案の形式が不正です')
+    design = record['design']
+    if (not isinstance(design, dict) or design.get('schema') != SCHEMA
+            or not all(isinstance(record[k], str) and _HEX64.fullmatch(record[k])
+                       for k in ('sourceSha256', 'geometrySha256'))
+            or not isinstance(record['provider'], str) or len(record['provider']) > 80
+            or not isinstance(record['model'], str) or len(record['model']) > 180):
+        raise StudioError('修正前の未承認案の検証情報が不正です')
+    return {**record, 'editScope': normalize_edit_scope(record['editScope'])}
+
+
+def restore_previous_draft(metadata, compile_with_mab):
+    """Recompile the persisted Undo source; never trust a stored voxel payload."""
+    if 'previousDraft' not in metadata:
+        return None
+    if metadata.get('draftKind') != 'new':
+        raise StudioError('修正案には未承認Undo情報を保存できません')
+    record = _validate_previous_draft(metadata['previousDraft'])
+    scene = compile_with_mab(record['design'])
+    _check_compiled_source(scene, record['sourceSha256'], record['geometrySha256'])
+    return dict(design=record['design'], scene=scene, provider=record['provider'],
+                model=record['model'], editScope=record['editScope'])
+
+
 def save_unapproved_draft(filename, design, metadata, source_sha: str,
                           geometry_sha: str, compile_with_mab) -> Path:
     """Save a verifiable review package outside RevisionStore history."""
@@ -55,10 +83,13 @@ def save_unapproved_draft(filename, design, metadata, source_sha: str,
     if (metadata['draftKind'] == 'revision') != (metadata['origin'] == 'revision'):
         raise StudioError('未承認案の種類と由来が一致しません')
     if metadata['draftKind'] == 'revision':
-        if (metadata.get('parentId') != metadata['expectedHead']
+        if (metadata['expectedHead'] is None or metadata.get('parentId') != metadata['expectedHead']
                 or not isinstance(metadata.get('parentGeometrySha256'), str)
                 or not _HEX64.fullmatch(metadata['parentGeometrySha256'])):
             raise StudioError('修正案の承認済み基準が不正です')
+    if 'previousDraft' in metadata:
+        metadata['previousDraft'] = _validate_previous_draft(metadata['previousDraft'])
+        restore_previous_draft(metadata, compile_with_mab)
     package = {
         'schema': UNAPPROVED_SCHEMA,
         'status': 'UNAPPROVED',
@@ -69,13 +100,16 @@ def save_unapproved_draft(filename, design, metadata, source_sha: str,
         'design': design,
     }
     package['packageSha256'] = _canonical_sha256(package)
+    # Use the same size limit as the reader; never write an unreopenable package.
+    encoded = json.dumps(package, ensure_ascii=False, indent=2) + '\n'
+    if len(encoded.encode('utf-8')) > 2 * 1024 * 1024:
+        raise StudioError('未承認案が2MiBを超えています')
     dest.parent.mkdir(parents=True, exist_ok=True)
     created = False
     try:
         with dest.open('x', encoding='utf-8') as handle:
             created = True
-            json.dump(package, handle, ensure_ascii=False, indent=2)
-            handle.write('\n')
+            handle.write(encoded)
             handle.flush()
             os.fsync(handle.fileno())
     except FileExistsError as exc:
@@ -132,11 +166,16 @@ def read_unapproved_draft(filename) -> tuple[dict, dict]:
         if (metadata.get('origin') != 'revision'
                 or not isinstance(metadata.get('parentId'), str)
                 or not re.fullmatch(r'[0-9a-f]{32}', metadata['parentId'])
+                or metadata['parentId'] != expected_head
                 or not isinstance(metadata.get('parentGeometrySha256'), str)
                 or not _HEX64.fullmatch(metadata['parentGeometrySha256'])):
             raise StudioError('修正案の元履歴情報が不正です')
     elif metadata.get('origin') == 'revision':
         raise StudioError('未承認案の種類と由来が一致しません')
+    if 'previousDraft' in metadata:
+        if metadata['draftKind'] != 'new':
+            raise StudioError('修正案に未承認Undo情報があります')
+        metadata['previousDraft'] = _validate_previous_draft(metadata['previousDraft'])
     return design, metadata
 
 
