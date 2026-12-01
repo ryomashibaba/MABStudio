@@ -27,19 +27,46 @@ def normalize_xyz(x, y, z):
     for axis, value in zip(MAX_BOUNDS, (x, y, z)):
         if type(value) is int:
             number = value
-        elif isinstance(value, str) and re.fullmatch(r'[0-9]{1,15}', value.strip()):
+        elif isinstance(value, str) and re.fullmatch(r'[0-9]{1,16}', value.strip()):
             number = int(value.strip())
         else:
             raise ValueError('XYZ must be integers')
         if not 8 <= number <= 9007199254740991:
-            raise ValueError('XYZ must be at least 8')
+            raise ValueError('XYZ must be 8..9007199254740991')
         values[axis] = number
     return values
 
 
+def validate_generic_brief(prompt):
+    if not isinstance(prompt, str) or '\x00' in prompt:
+        raise ValueError('生成指示に使用できない文字が含まれています')
+    try:
+        length = len(prompt.encode('utf-16-le')) // 2
+    except UnicodeError as exc:
+        raise ValueError('生成指示の文字コードが不正です') from exc
+    if not 8 <= length <= 8000 or not prompt.strip():
+        raise ValueError('生成指示は追加制約を含めて8〜8000 UTF-16文字に収めてください')
+    return prompt
+
+
+def format_generic_brief(instruction, *, revision=False):
+    """Allow a short Japanese request without inventing any design requirements."""
+    if not isinstance(instruction, str) or not instruction.strip():
+        raise ValueError('作りたい作品または修正指示を入力してください')
+    prompt = instruction.strip()
+    if '\x00' in prompt:
+        raise ValueError('生成指示に使用できない文字が含まれています')
+    try:
+        length = len(prompt.encode('utf-16-le')) // 2
+    except UnicodeError as exc:
+        raise ValueError('生成指示の文字コードが不正です') from exc
+    if length < 8:
+        prompt = ('現在の作品への修正指示：' if revision else '作りたい作品：') + prompt
+    return validate_generic_brief(prompt)
+
+
 def build_args(prompt, model, bounds, out_dir, *, previous_source=None):
-    if not isinstance(prompt, str) or not 8 <= len(prompt.encode('utf-16-le')) // 2 <= 8000:
-        raise ValueError('Generic prompt must contain 8..8000 UTF-16 code units')
+    validate_generic_brief(prompt)
     if model != MODEL:
         raise ValueError('Current owned generic runner supports qwen3:14b only')
     if set(bounds) != set(MAX_BOUNDS):
@@ -113,6 +140,8 @@ def prepare_generic(*, node_exe, prompt, model, bounds, environ=None,
                     previous_design=None, previous_identity=None):
     if (previous_design is None) != (previous_identity is None):
         raise ValueError('Generic revision needs original and identity')
+    # Invalid user input must fail before probing the provisioned runtime.
+    build_args(prompt, model, bounds, Path('unused-preflight'))
     repo, script, head, env = _runtime_environment(os.environ if environ is None else environ)
     out_dir = private_run_parent() / (uuid.uuid4().hex + '-generic')
     if out_dir.exists():
