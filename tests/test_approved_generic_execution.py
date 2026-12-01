@@ -24,9 +24,11 @@ def load_method():
     path = Path(__file__).resolve().parents[1] / 'app' / 'main.py'
     tree = ast.parse(path.read_text(encoding='utf-8-sig'), filename=str(path))
     studio = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'Studio')
-    method = next(n for n in studio.body if isinstance(n, ast.FunctionDef)
-                  and n.name == 'execute_approved_generic')
-    cls = ast.ClassDef(name='Studio', bases=[], keywords=[], body=[method], decorator_list=[])
+    names = {'execute_approved_generic', '_check_generic_terrain_context'}
+    methods = [n for n in studio.body if isinstance(n, ast.FunctionDef) and n.name in names]
+    if {n.name for n in methods} != names:
+        raise AssertionError('Expected production methods missing')
+    cls = ast.ClassDef(name='Studio', bases=[], keywords=[], body=methods, decorator_list=[])
     module = ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[]))
     ns = dict(globals())
     exec(compile(module, str(path), 'exec'), ns)
@@ -50,6 +52,8 @@ class ExecutionTests(unittest.TestCase):
         s.history.head.return_value = None
         s.status = Mock()
         s.pending_revision = None
+        s.terrain = None
+        s._coords = Mock(return_value=(1, 2, 3))
         s._generic_prepared_request = dict(requestSha256=self.sha, studioExpectedHead=None,
             studioExpectedHeadSnapshotSha256=None, mode='creation', outDir=str(self.out),
             studioPrompt='fixture')
@@ -186,6 +190,19 @@ class ExecutionTests(unittest.TestCase):
         done(work())
         self.s._check_generic_draft_base.assert_called_once()
         self.s.accept_prepared_generic.assert_called_once()
+
+    def test_terrain_changed(self):
+        self.s._generic_prepared_request.update(studioTerrainAnchor=[1, 2, 3],
+            studioTerrainArchiveSha256='archive')
+        self.s.terrain = {'archiveSha256': 'another'}
+        self.assertFalse(self.launch())
+        self.s._start.assert_not_called()
+        self.s.terrain = {'archiveSha256': 'archive'}
+        self.s._coords.return_value = (3, 2, 1)
+        self.assertFalse(self.launch())
+        self.s._start.assert_not_called()
+        self.s._coords.return_value = (1, 2, 3)
+        self.assertTrue(self.launch())
 
     def test_pending_conflict(self):
         self.s.pending_revision = {}
