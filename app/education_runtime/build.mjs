@@ -60,65 +60,88 @@ export function validatePayload(p) {
   return p;
 }
 
-/** Greedily merge X runs, adjacent Z rows, then identical Y rectangles. */
+/** Merge contiguous cells in one axis order, then map cuboids back to XYZ. */
+function mergeCuboids(primitives, axes) {
+  const [a,b,c]=axes;
+  const rows=new Map();
+  for(const p of primitives){
+    const k=p[c]*128+p[b];
+    if(!rows.has(k))rows.set(k,[]);
+    rows.get(k).push([p[a],p[3]]);
+  }
+  const runs=[];
+  for(const [key,row] of rows){
+    const c0=Math.floor(key/128),b0=key%128;
+    row.sort((u,v)=>u[0]-v[0]);
+    let start=row[0][0],end=start,m=row[0][1];
+    for(let i=1;i<row.length;i++){
+      const [x,mat]=row[i];
+      if(x===end+1&&mat===m){end=x;continue;}
+      runs.push({a1:start,a2:end,b1:b0,b2:b0,c1:c0,c2:c0,m});
+      start=end=x;m=mat;
+    }
+    runs.push({a1:start,a2:end,b1:b0,b2:b0,c1:c0,c2:c0,m});
+  }
+  runs.sort((u,v)=>u.c1-v.c1||u.b1-v.b1||u.a1-v.a1||u.m-v.m);
+  const rects=[], bActive=new Map();
+  for(const r of runs){
+    const key=`${r.c1}|${r.a1}|${r.a2}|${r.m}`,prev=bActive.get(key);
+    if(prev&&prev.b2+1===r.b1)prev.b2=r.b2;
+    else{const fresh={...r};rects.push(fresh);bActive.set(key,fresh);}
+  }
+  rects.sort((u,v)=>u.c1-v.c1||u.b1-v.b1||u.a1-v.a1);
+  const boxes=[],cActive=new Map();
+  for(const r of rects){
+    const key=`${r.a1}|${r.a2}|${r.b1}|${r.b2}|${r.m}`,prev=cActive.get(key);
+    if(prev&&prev.c2+1===r.c1)prev.c2=r.c2;
+    else{const fresh={...r};boxes.push(fresh);cActive.set(key,fresh);}
+  }
+  return boxes.map(r=>{
+    const lo=[],hi=[];
+    lo[a]=r.a1;hi[a]=r.a2;lo[b]=r.b1;hi[b]=r.b2;lo[c]=r.c1;hi[c]=r.c2;
+    return {lo,hi,m:r.m};
+  });
+}
+const AXIS_ORDERS=[[0,2,1],[0,1,2],[2,0,1],[2,1,0],[1,0,2],[1,2,0]];
+function slabHeight(s){
+  const area=(s.hi[0]-s.lo[0]+1)*(s.hi[2]-s.lo[2]+1);
+  return Math.max(1,Math.floor(MAX_FILL/area));
+}
+function commandCount(boxes){
+  return boxes.reduce((n,s)=>n+Math.ceil((s.hi[1]-s.lo[1]+1)/slabHeight(s)),0);
+}
+
+/** Select the fewest exact fill/setblock commands from six greedy axis orders.
+ * The original X/Z/Y candidate wins ties. No holes or foreign cells are filled.
+ */
 export function plan(p) {
   validatePayload(p);
-  const rows=new Map();
-  for(const [x,y,z,m] of p.primitives){
-    const k=`${y}|${z}`;
-    if(!rows.has(k))rows.set(k,[]);
-    rows.get(k).push([x,m]);
+  const materialCounts=new Array(LAYERS.length).fill(0);
+  for(const cell of p.primitives)materialCounts[cell[3]]++;
+  const lowerBound=materialCounts.reduce((n,count)=>n+Math.ceil(count/MAX_FILL),0);
+  let best=mergeCuboids(p.primitives,AXIS_ORDERS[0]);
+  let bestCount=commandCount(best);
+  for(let i=1;i<AXIS_ORDERS.length&&bestCount>lowerBound;i++){
+    const candidate=mergeCuboids(p.primitives,AXIS_ORDERS[i]);
+    const count=commandCount(candidate);
+    if(count<bestCount){best=candidate;bestCount=count;}
   }
-  const xRuns=[];
-  for(const [k,row] of rows){
-    const [y,z]=k.split('|').map(Number);
-    row.sort((a,b)=>a[0]-b[0]);
-    let start=row[0][0],end=start,material=row[0][1];
-    for(const [x,m] of row.slice(1)){
-      if(x===end+1 && m===material){end=x;continue;}
-      xRuns.push({x1:start,x2:end,y1:y,y2:y,z1:z,z2:z,m:material});
-      start=end=x;material=m;
-    }
-    xRuns.push({x1:start,x2:end,y1:y,y2:y,z1:z,z2:z,m:material});
-  }
-  xRuns.sort((a,b)=>a.y1-b.y1||a.z1-b.z1||a.x1-b.x1||a.m-b.m);
-  const zRects=[];
-  const zActive=new Map();
-  for(const r of xRuns){
-    const k=`${r.y1}|${r.x1}|${r.x2}|${r.m}`;
-    const prev=zActive.get(k);
-    if(prev && prev.z2+1===r.z1){prev.z2=r.z2;}
-    else{const fresh={...r};zRects.push(fresh);zActive.set(k,fresh);}
-  }
-  zRects.sort((a,b)=>a.y1-b.y1||a.z1-b.z1||a.x1-b.x1);
-  const solids=[];
-  const yActive=new Map();
-  for(const r of zRects){
-    const k=`${r.x1}|${r.x2}|${r.z1}|${r.z2}|${r.m}`;
-    const prev=yActive.get(k);
-    if(prev && prev.y2+1===r.y1){prev.y2=r.y2;}
-    else{const fresh={...r};solids.push(fresh);yActive.set(k,fresh);}
-  }
-  const commands=[];
-  const origin=p.origin;
+  const commands=[],origin=p.origin;
   let blocks=0;
-  for(const s of solids){
-    const area=(s.x2-s.x1+1)*(s.z2-s.z1+1);
-    const height=Math.max(1,Math.floor(MAX_FILL/area));
-    for(let y=s.y1;y<=s.y2;y+=height){
-      const y2=Math.min(s.y2,y+height-1);
-      const n=area*(y2-y+1);
-      const a=[origin.x+s.x1,origin.y+y,origin.z+s.z1];
-      const b=[origin.x+s.x2,origin.y+y2,origin.z+s.z2];
+  for(const s of best){
+    const area=(s.hi[0]-s.lo[0]+1)*(s.hi[2]-s.lo[2]+1),height=slabHeight(s);
+    for(let y=s.lo[1];y<=s.hi[1];y+=height){
+      const y2=Math.min(s.hi[1],y+height-1),n=area*(y2-y+1);
+      const a=[origin.x+s.lo[0],origin.y+y,origin.z+s.lo[2]];
+      const b=[origin.x+s.hi[0],origin.y+y2,origin.z+s.hi[2]];
       const block=MATERIALS[s.m];
       const command=n===1 ? `setblock ${a.join(' ')} ${block}` :
         `fill ${a.join(' ')} ${b.join(' ')} ${block}`;
-      commands.push({command,blocks:n});
-      blocks+=n;
+      commands.push({command,blocks:n});blocks+=n;
       if(commands.length>MAX_COMMANDS)fail('COMMAND_BUDGET');
     }
   }
-  if(blocks!==p.voxels)fail('CELL_ACCOUNTING');
+  if(blocks!==p.voxels||commands.length!==bestCount)fail('CELL_ACCOUNTING');
   return {commands,blocks,origin,sourceSha256:p.sourceSha256,
     geometrySha256:p.geometrySha256};
 }
