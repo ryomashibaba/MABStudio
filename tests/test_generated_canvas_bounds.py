@@ -91,31 +91,28 @@ def _complete(app):
     assert not app.busy
 
 
-def test_one_model_request_yields_reviewable_draft_without_save(studio, monkeypatch):
+def test_canvas_fix_yields_reviewable_draft_without_save(studio, monkeypatch):
     app, _ = studio
     candidate = _outside()
     saved = app.history.head()
     original_output = (app.manager.root/'outputs'/'latest-design.json').read_bytes()
-    calls = []
-    def fake_model(*args, **kw):
-        calls.append(kw)
-        return copy.deepcopy(candidate)
     def fake_bridge(engine, design):
         if design['bounds']['width'] < 18:
             raise core.StudioError('B143_OUTSIDE_LOCAL_BOUNDS')
         return _scene(design)
-    monkeypatch.setattr(studio_main, 'ask_llm', fake_model)
     monkeypatch.setattr(studio_main, 'run_bridge', fake_bridge)
-    app.generate()
-    _complete(app)
-    assert len(calls) == 1
+    # This tests canvas repair/review, not an obsolete direct new-model route.
+    # The owned generation dispatch and receipt gate have separate tests.
+    fixed, scene, note = app._compile_new_model_draft(app.manager.active_path, candidate)
+    app._hold_generated_candidate(fixed, scene, 'Ollama', 'fixture-model',
+                                  saved['revisionId'], source_note=note)
     assert app.pending_revision is not None
     assert app.pending_revision['design']['bounds']['width'] == 18
     assert app.pending_revision['design']['elements'] == candidate['elements']
     assert app.history.head()['revisionId'] == saved['revisionId']
     assert (app.manager.root/'outputs'/'latest-design.json').read_bytes() == original_output
     assert app.failed_generation is None
-    assert '建築範囲のみ自動補正' in app.status.get()
+    assert '建築範囲のみ自動補正' in note
 
 
 def test_unapproved_revision_auto_fixes_canvas_without_second_model_call(studio, monkeypatch):
@@ -130,7 +127,7 @@ def test_unapproved_revision_auto_fixes_canvas_without_second_model_call(studio,
     bad_revision = copy.deepcopy(initial)
     bad_revision['title'] = '高窓と入口を修正'
     bad_revision['bounds']['width'] = 16
-    answers = iter([initial, bad_revision])
+    answers = iter([bad_revision])
     requested = []
 
     def fake_llm(*args, **kwargs):
@@ -146,14 +143,14 @@ def test_unapproved_revision_auto_fixes_canvas_without_second_model_call(studio,
     monkeypatch.setattr(studio_main, 'run_bridge', fake_bridge)
     head_id = app.history.head()['revisionId']
     saved_output = (app.manager.root/'outputs'/'latest-design.json').read_bytes()
-    app.generate()
-    _complete(app)
+    app._hold_generated_candidate(initial, _scene(initial), 'Ollama',
+                                  'fixture-model', head_id)
     assert app.pending_revision['design'] == initial
     app.prompt.delete('1.0', 'end')
     app.prompt.insert('1.0', '入口と高窓を改善')
     app.revise_btn.invoke()
     _complete(app)
-    assert len(requested) == 2  # initial + one user-requested revision
+    assert len(requested) == 1  # one user-requested legacy revision of the fixture
     assert app.pending_revision['design']['bounds']['width'] == 18
     assert app.pending_revision['design']['elements'] == initial['elements']
     assert app.pending_revision['previousDraft']['design'] == initial
@@ -162,7 +159,7 @@ def test_unapproved_revision_auto_fixes_canvas_without_second_model_call(studio,
     assert (app.manager.root/'outputs'/'latest-design.json').read_bytes() == saved_output
     app.restore_btn.invoke()
     _complete(app)
-    assert len(requested) == 2
+    assert len(requested) == 1
     assert app.pending_revision['design'] == initial
     assert app.history.head()['revisionId'] == head_id
 
