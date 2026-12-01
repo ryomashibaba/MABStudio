@@ -2,7 +2,7 @@
 from __future__ import annotations
 import copy
 from app import core, main as studio_main
-from tests.test_gui_review_flow import studio, _complete, _scene
+from tests.test_gui_review_flow import studio, _complete, _scene, install_owned_generation_double
 
 
 def test_new_design_model_result_cannot_replace_externally_switched_head(studio, monkeypatch):
@@ -19,6 +19,7 @@ def test_new_design_model_result_cannot_replace_externally_switched_head(studio,
 
     monkeypatch.setattr(studio_main, 'ask_llm', model_answer)
     monkeypatch.setattr(studio_main, 'run_bridge', lambda eng, document: _scene(document))
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     assert 'disabled' not in app.generate_btn.state()
     app.generate_btn.invoke()
     _complete(app)

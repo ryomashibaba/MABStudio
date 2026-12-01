@@ -9,7 +9,7 @@ import pytest
 
 from app import main as studio_main, core
 from app.examples import example_library
-from tests.test_gui_review_flow import studio, _complete, _scene
+from tests.test_gui_review_flow import studio, _complete, _scene, install_owned_generation_double
 
 
 def _design(title):
@@ -25,6 +25,7 @@ def test_initial_new_generation_requires_approval_and_keeps_existing_output(stud
     generated=_design('3Dで初めて確認する新築')
     monkeypatch.setattr(studio_main, 'ask_llm', lambda *a, **kw: copy.deepcopy(generated))
     monkeypatch.setattr(studio_main, 'run_bridge', lambda _, d: _scene(d))
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate_btn.invoke(); _complete(app)
     assert app.pending_revision['kind']=='new'
     assert app.pending_revision['design']['title']==generated['title']
@@ -57,6 +58,7 @@ def test_reject_new_draft_preserves_approved_building_and_output(studio, monkeyp
     output=(app.manager.root/'outputs'/'latest-design.json').read_bytes()
     monkeypatch.setattr(studio_main,'ask_llm',lambda *a,**kw:_design('不要な新案'))
     monkeypatch.setattr(studio_main,'run_bridge',lambda _,d:_scene(d))
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate(); _complete(app)
     assert app.history.head()['revisionId']==before['revisionId']
     app.reject_draft_btn.invoke()
@@ -77,6 +79,7 @@ def test_modify_new_draft_without_approving_then_approve(studio, monkeypatch):
         return copy.deepcopy(initial if len(model_calls)==1 else corrected)
     monkeypatch.setattr(studio_main, 'ask_llm', model)
     monkeypatch.setattr(studio_main, 'run_bridge', lambda _, d: _scene(d))
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate(); _complete(app)
     app.prompt.delete('1.0','end');app.prompt.insert('1.0','階段と窓を改善して')
     app.revise_btn.invoke(); _complete(app)
@@ -96,6 +99,7 @@ def test_failed_unapproved_edit_does_not_destroy_candidate(studio, monkeypatch):
     draft=_design('保存前の元案')
     monkeypatch.setattr(studio_main, 'ask_llm', lambda *a, **kw: copy.deepcopy(draft))
     monkeypatch.setattr(studio_main, 'run_bridge', lambda _, d: _scene(d))
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate(); _complete(app)
     old_candidate=app.pending_revision
     old_head=app.history.head()['revisionId']
@@ -115,6 +119,7 @@ def test_external_head_change_blocks_first_approval(studio,monkeypatch):
     monkeypatch.setattr(studio_main,'run_bridge',lambda _,d:_scene(d))
     errors=[]
     monkeypatch.setattr(studio_main.messagebox,'showerror',lambda *a:errors.append(a))
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate();_complete(app)
     assert app.pending_revision is not None
     external=_design('外部で保存された建築')
@@ -141,6 +146,7 @@ def test_modify_cancel_preserves_unapproved_draft(studio,monkeypatch):
         return copy.deepcopy(initial)
     monkeypatch.setattr(studio_main,'ask_llm',model)
     monkeypatch.setattr(studio_main,'run_bridge',lambda _,d:_scene(d))
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate();_complete(app)
     original_head=app.history.head()['revisionId']
     app.revise_btn.invoke()
@@ -158,6 +164,7 @@ def test_new_approval_controls_fit_minimum_window(studio, monkeypatch):
     app.update()
     monkeypatch.setattr(studio_main,'ask_llm',lambda *a,**kw:_design('画面幅確認'))
     monkeypatch.setattr(studio_main,'run_bridge',lambda _,d:_scene(d))
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate();_complete(app)
     app.update_idletasks()
     right_edge=app.winfo_rootx()+app.winfo_width()
@@ -186,6 +193,7 @@ def test_first_ever_building_is_viewable_and_not_saved_until_approval(tmp_path,m
     try:
         assert app.scene is None
         assert app.history.head() is None
+        install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
         app.generate();_complete(app)
         assert app.pending_revision['kind']=='new'
         assert app.preview.scene['title']==draft['title']
@@ -207,6 +215,7 @@ def test_new_draft_comparison_never_displays_unrelated_approved_building(studio,
     new = _design('いま承認対象の新しい建築')
     monkeypatch.setattr(studio_main, 'ask_llm', lambda *a, **k: copy.deepcopy(new))
     monkeypatch.setattr(studio_main, 'run_bridge', lambda _, d: _scene(d))
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate(); _complete(app)
     assert old != new['title']
     for mode in ('変更差分', '地形＋建築'):
@@ -222,6 +231,7 @@ def test_approval_switches_back_to_actual_candidate_before_history_write(studio,
     new = _design('誤承認を防止する新案')
     monkeypatch.setattr(studio_main, 'ask_llm', lambda *a, **k: copy.deepcopy(new))
     monkeypatch.setattr(studio_main, 'run_bridge', lambda _, d: _scene(d))
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate(); _complete(app)
     app.compare_draft_btn.invoke()
     assert app.view_mode.get() == '建築のみ'
@@ -262,6 +272,7 @@ def test_undo_unapproved_edit_without_new_ai_call_or_history_write(studio, monke
     monkeypatch.setattr(studio_main, 'run_bridge', lambda _, design: _scene(design))
     saved = app.history.head()['revisionId']
     output = (app.manager.root/'outputs'/'latest-design.json').read_bytes()
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate(); _complete(app)
     assert 'disabled' in app.restore_btn.state()
     app.prompt.delete('1.0', 'end'); app.prompt.insert('1.0', '窓を増やす')
@@ -290,6 +301,7 @@ def test_undo_returns_to_latest_prior_draft_not_first(studio, monkeypatch):
         return copy.deepcopy(candidates[len(calls)-1])
     monkeypatch.setattr(studio_main, 'ask_llm', model)
     monkeypatch.setattr(studio_main, 'run_bridge', lambda _, design: _scene(design))
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate(); _complete(app)
     app.revise_btn.invoke(); _complete(app)
     app.revise_btn.invoke(); _complete(app)
@@ -310,6 +322,7 @@ def test_undo_refuses_modified_history_or_corrupted_source(studio, monkeypatch):
     monkeypatch.setattr(studio_main, 'ask_llm', model)
     monkeypatch.setattr(studio_main, 'run_bridge', lambda _, d: _scene(d))
     monkeypatch.setattr(studio_main.messagebox, 'showerror', lambda *a, **k: None)
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate(); _complete(app)
     app.revise_btn.invoke(); _complete(app)
     original_candidate = app.pending_revision
@@ -349,6 +362,7 @@ def test_undo_new_draft_with_actual_frozen_b143(studio, monkeypatch):
         return copy.deepcopy(drafts[len(model_calls)-1])
     monkeypatch.setattr(studio_main, 'ask_llm', model)
     saved = app.history.head()['revisionId']
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate(); _complete(app, limit=8)
     first_sha = app.pending_revision['scene']['geometrySha256']
     app.revise_btn.invoke(); _complete(app, limit=8)

@@ -6,7 +6,7 @@ import threading
 
 from app import main as studio_main
 from app.examples import example_library
-from tests.test_gui_review_flow import studio, _complete, _scene
+from tests.test_gui_review_flow import studio, _complete, _scene, install_owned_generation_double
 
 
 def test_clean_approved_project_closes_without_extra_question(studio, monkeypatch):
@@ -27,6 +27,7 @@ def test_new_unapproved_draft_requires_consent_and_preserves_saved_head(studio, 
     new = copy.deepcopy(example_library())
     new['title'] = '保存していない新築'
     monkeypatch.setattr(studio_main, 'ask_llm', lambda *a, **k: new)
+    install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate(); _complete(app)
     assert app.pending_revision is not None
     prompts = []

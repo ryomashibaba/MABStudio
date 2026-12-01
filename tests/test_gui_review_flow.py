@@ -323,3 +323,40 @@ def test_draft_review_controls_fit_on_minimum_window(studio):
     for btn in (app.approve_draft_btn, app.reject_draft_btn, app.compare_draft_btn):
         assert btn.winfo_ismapped()
         assert btn.winfo_rootx() + btn.winfo_width() <= right_edge, btn.cget('text')
+
+
+def install_owned_generation_double(app, monkeypatch, answer):
+    """Test-only settled owner/reader doubles; keep real GUI routing/review.
+
+    The actual receipt reader and compiler contract have separate integration
+    tests. No PRIVATE, model POST, or real approval is performed here.
+    """
+    app.llm_provider.set('Ollama')
+    app.model.set(studio_main.V11_STUDIO_MODEL)
+    app.prompt_mode.set('new')
+    if not app.prompt.get('1.0', 'end').strip():
+        app.prompt.insert('1.0', '新しい作品を作ってください。')
+    receipts = {}
+    def owner(*, node_exe, prompt, model, bounded, cancel_event, on_execution_start):
+        assert model == studio_main.V11_STUDIO_MODEL and bounded is True
+        design = answer()
+        scene = studio_main.run_bridge(app.manager.active_path, design)
+        brief_sha = hashlib.sha256(prompt.encode('utf-8')).hexdigest()
+        report = dict(requestSha256=brief_sha, sourceSha256=scene['sourceSha256'],
+                      geometrySha256=scene['geometrySha256'], originalSha256='0'*64)
+        receipt = dict(briefSha256=brief_sha, sourceSha256=report['sourceSha256'],
+                       geometrySha256=report['geometrySha256'])
+        directory = app.manager.root/'fixture-owned-run'
+        receipts[directory] = dict(design=design, scene=scene, report=report,
+                                   reportSha256='1'*64, provenance='TEST_DOUBLE')
+        return receipt, directory
+    def reader(directory, *, load_design, compile_design, expected_prompt, expected_model):
+        result = receipts[directory]
+        assert expected_model == studio_main.V11_STUDIO_MODEL
+        assert result['report']['requestSha256'] == hashlib.sha256(expected_prompt.encode('utf-8')).hexdigest()
+        # Recompile at the GUI acceptance boundary, even with a fixture receipt.
+        assert compile_design(result['design']) == result['scene']
+        return copy.deepcopy(result)
+    monkeypatch.setattr(studio_main, 'run_v11_studio_generation', owner)
+    monkeypatch.setattr(studio_main, 'read_v11_run', reader)
+    monkeypatch.setattr(studio_main, 'node_binary', lambda: 'fixture-node')
