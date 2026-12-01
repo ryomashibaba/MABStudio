@@ -1088,6 +1088,11 @@ class Studio(tk.Tk):
                 if (head is None or metadata.get('parentId') != head_id
                         or metadata.get('parentGeometrySha256') != head['geometrySha256']):
                     raise StudioError('修正案の承認済み基準建築が一致しません。復元をHOLDしました')
+                before = run_bridge(engine, head['design'])
+                if (before['sourceSha256'] != head['sourceSha256'] or
+                        before['geometrySha256'] != head['geometrySha256']):
+                    raise StudioError('修正元を再現できません。復元をHOLDしました')
+                assert_changes_within_scope(before, scene, metadata.get('editScope'))
             return design, metadata, scene, head
         def done(result):
             design, metadata, scene, head = result
@@ -2124,7 +2129,7 @@ class Studio(tk.Tk):
                 'GENERIC_OWNED_REVIEW', result['report']['model'], expected_head_id)
             self.caption.set('汎用生成結果 | B143合格 | 未承認・未保存')
             self.status.set('完了レシート・原回答・SOURCEを照合し3D表示しました。'
-                            '未承認案を保存できます。汎用AI修正は未接続です。')
+                            '未承認案を保存できます。汎用AI修正は承認付き実行の接続確認待ちです。')
         self._start('汎用生成の完了成果を固定B143で再検証', work, done)
         return True
 
@@ -2608,7 +2613,8 @@ class Studio(tk.Tk):
         self._refresh_view()
         self._refresh_buttons()
         self.caption.set(f'{scene.get("title", "建築")} | {scene["stats"]["voxels"]:,}セル'
-                         f' | SOURCE検証成功 | {qualifier} | Education建築可能')
+                         f' | SOURCE検証成功 | {qualifier} | ' +
+                         ('Education施工機能有効' if FORMAL_ART_ADOPTION_VERIFIED else '正式ART採用前は施工不可'))
         self.export_btn.configure(state='normal')
         if self.delta is not None:
             self.caption.set(self.caption.get() + ' | 追加' + str(self.delta['counts']['added']) +
@@ -2922,11 +2928,13 @@ class Studio(tk.Tk):
             # Recompile both approved and draft source before accepting.
             before = run_bridge(engine, self.design)
             after = run_bridge(engine, candidate['design'])
-            if before['geometrySha256'] != candidate['parentGeometrySha256']:
+            if (before['geometrySha256'] != candidate['parentGeometrySha256'] or
+                    before['sourceSha256'] != self.current_snapshot['sourceSha256']):
                 raise StudioError('元の設計の再検証に失敗しました')
             if (after['geometrySha256'] != candidate['scene']['geometrySha256']
                     or after['sourceSha256'] != candidate['scene']['sourceSha256']):
                 raise StudioError('修正案の再検証でSOURCEが一致しません')
+            assert_changes_within_scope(before, after, candidate.get('editScope'))
             return after
         def done(scene):
             # Only here does the existing append-only RevisionStore commit.
