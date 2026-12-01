@@ -27,7 +27,8 @@ try {
             if (!(Test-Path -LiteralPath $zip -PathType Leaf)) { continue }
             if ([System.IO.Path]::GetFullPath([string]$qa.previewZip) -cne
                 [System.IO.Path]::GetFullPath($zip)) { continue }
-            $selected = @{ Zip = $zip; Sha = [string]$qa.previewZipSha256; Qa = $qaPath }
+            $selected = @{ Zip = $zip; Sha = [string]$qa.previewZipSha256; Qa = $qaPath;
+                Publisher = ($qa.evidenceOrigin -ceq 'PUBLISHER_WINDOWS_QA') }
             break
         } catch { continue }
     }
@@ -79,6 +80,52 @@ try {
         } finally {
             if (Test-Path -LiteralPath $tmp) {
                 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    if ($selected.Publisher) {
+        # Publisher QA is not local compatibility proof. Run the packaged
+        # synthetic renderer once on the recipient PC, before adoption.
+        $checkPath = Join-Path $cache 'RECIPIENT_NATIVE_QA.json'
+        $passed = $false
+        if (Test-Path -LiteralPath $checkPath -PathType Leaf) {
+            try {
+                $check = Get-Content -LiteralPath $checkPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                $passed = ($check.result -ceq 'PASS_NATIVE_READONLY_SELF_CHECK' -and
+                    $check.runtimeMode -ceq 'PACKAGED_ONEDIR' -and $check.packagedRuntimeVerified -eq $true -and
+                    $check.source -ceq 'SYNTHETIC_IN_MEMORY' -and $check.worldWrites -eq 0 -and
+                    $check.worldContacts -eq 0 -and $check.localAiCalls -eq 0 -and
+                    $check.previewZipSha256 -ceq $selected.Sha -and
+                    $check.sourceFingerprintSha256 -ceq $sourceHash)
+            } catch { $passed = $false }
+        }
+        if (!$passed) {
+            $probe = Join-Path $cache ('recipient-' + [Guid]::NewGuid().ToString('N') + '.json')
+            try {
+                $child = Start-Process -FilePath $exe -WorkingDirectory $cache -PassThru -ArgumentList @('--native-selfcheck','--report',('"'+$probe+'"'))
+                if (!$child.WaitForExit(120000)) {
+                    Stop-Process -Id $child.Id -Force -ErrorAction SilentlyContinue
+                    throw 'RECIPIENT_NATIVE_QA_TIMEOUT'
+                }
+                if ($child.ExitCode -ne 0 -or !(Test-Path -LiteralPath $probe -PathType Leaf)) {
+                    throw 'RECIPIENT_NATIVE_QA_FAILED'
+                }
+                $check = Get-Content -LiteralPath $probe -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ($check.result -cne 'PASS_NATIVE_READONLY_SELF_CHECK' -or
+                    $check.runtimeMode -cne 'PACKAGED_ONEDIR' -or $check.packagedRuntimeVerified -ne $true -or
+                    $check.source -cne 'SYNTHETIC_IN_MEMORY' -or $null -eq $check.worldWrites -or
+                    $null -eq $check.worldContacts -or $null -eq $check.localAiCalls -or
+                    $check.worldWrites -ne 0 -or $check.worldContacts -ne 0 -or $check.localAiCalls -ne 0) {
+                    throw 'RECIPIENT_NATIVE_QA_INVALID'
+                }
+                $check | Add-Member -NotePropertyName previewZipSha256 -NotePropertyValue $selected.Sha -Force
+                $check | Add-Member -NotePropertyName sourceFingerprintSha256 -NotePropertyValue $sourceHash -Force
+                $check | ConvertTo-Json | Set-Content -LiteralPath $probe -Encoding UTF8
+                if (Test-Path -LiteralPath $checkPath -PathType Leaf) {
+                    [System.IO.File]::Replace($probe,$checkPath,$null)
+                } else { [System.IO.File]::Move($probe,$checkPath) }
+            } finally {
+                if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Force }
             }
         }
     }
