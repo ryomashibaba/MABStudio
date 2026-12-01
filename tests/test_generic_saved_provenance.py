@@ -5,7 +5,8 @@ import tempfile
 import unittest
 
 from app.core import SCHEMA, StudioError
-from app.revisions import GENERIC_AUTHORING_MODE, RevisionStore
+from app.revisions import (GENERIC_AUTHORING_MODE, RevisionStore,
+                           assert_changes_within_scope)
 
 
 class GenericSavedProvenanceTests(unittest.TestCase):
@@ -61,6 +62,27 @@ class GenericSavedProvenanceTests(unittest.TestCase):
         file.write_text(json.dumps(payload), encoding='utf-8')
         with self.assertRaises(StudioError):
             self.store.head()
+
+
+    def test_reloaded_original_scope_checks_real_voxel_delta(self):
+        base = dict(self.scene, layerNames=['stone','wood'],
+                    primitives=[[0,0,0,0,0],[1,0,0,0,0],[3,0,0,0,0]],
+                    stats=dict(voxels=3,constructionApproved=False))
+        self.store.commit(self.design, base, engine_commit=self.engine,
+                          authoring_mode=GENERIC_AUTHORING_MODE)
+        original = RevisionStore(self.root).head()['scene']
+        scope = dict(selected=[1,0,0], radius=1, min=[0,-1,-1], max=[2,1,1])
+        allowed = dict(base, primitives=[[0,0,0,0,0],[1,0,0,1,0],[3,0,0,0,0]])
+        self.assertEqual(assert_changes_within_scope(original,allowed,scope)['counts']['replaced'],1)
+        for label, cells in (
+                ('outside-add', allowed['primitives']+[[4,0,0,0,0]]),
+                ('outside-remove', allowed['primitives'][:-1]),
+                ('outside-material', allowed['primitives'][:-1]+[[3,0,0,1,0]])):
+            candidate = dict(allowed, primitives=cells,
+                             stats=dict(voxels=len(cells),constructionApproved=False))
+            with self.subTest(label=label), self.assertRaisesRegex(StudioError,'選択範囲外'):
+                assert_changes_within_scope(original,candidate,scope)
+        self.assertEqual(RevisionStore(self.root).head()['scene'],base)
 
 
 if __name__ == '__main__':
