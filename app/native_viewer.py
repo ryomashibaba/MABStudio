@@ -43,30 +43,36 @@ class Surface:
     area: int
 
 
-def exposed_surfaces(voxels: list[list[int]], max_quads: int = 250_000) -> list[Surface]:
-    """Greedy merge all *six* SOURCE-exposed face directions, respecting material.
-
-    No hidden faces, phantom blocks, or doubled boundaries. This is a *view*
-    mesh, never a build plan. It is camera-independent (full orbit is safe).
-    """
-    if not isinstance(max_quads, int) or max_quads < 1:
-        raise ValueError('Invalid face limit')
+def _occupied_cells(voxels):
     occupied = {(x, y, z): mat for x, y, z, mat in voxels}
     if len(occupied) != len(voxels):
         raise NativeViewerError('NATIVE_DUPLICATE_CELL')
-    groups: dict[tuple[int, int, int, int], set[tuple[int, int]]] = defaultdict(set)
-    # (axis, normal sign, plane, material) -> (u, v) lattice squares
+    return occupied
+
+
+def _exposed_face_groups(occupied):
+    groups = defaultdict(set)
+    # Preserve the original face/group order, without per-neighbor lists.
     for (x, y, z), mat in occupied.items():
-        for axis, sign in ((0, -1), (0, 1), (1, -1), (1, 1), (2, -1), (2, 1)):
-            delta = [0, 0, 0]
-            delta[axis] = sign
-            if (x+delta[0], y+delta[1], z+delta[2]) in occupied:
-                continue
-            coord = (x, y, z)
-            u, v = ({0: (y, z), 1: (x, z), 2: (x, y)})[axis]
-            groups[(axis, sign, coord[axis]+(sign > 0), mat)].add((u, v))
+        if (x-1, y, z) not in occupied:
+            groups[(0, -1, x, mat)].add((y, z))
+        if (x+1, y, z) not in occupied:
+            groups[(0, 1, x+1, mat)].add((y, z))
+        if (x, y-1, z) not in occupied:
+            groups[(1, -1, y, mat)].add((x, z))
+        if (x, y+1, z) not in occupied:
+            groups[(1, 1, y+1, mat)].add((x, z))
+        if (x, y, z-1) not in occupied:
+            groups[(2, -1, z, mat)].add((x, y))
+        if (x, y, z+1) not in occupied:
+            groups[(2, 1, z+1, mat)].add((x, y))
+    return groups
+
+
+def _merge_exposed_groups(groups, max_quads):
     result: list[Surface] = []
     for (axis, sign, plane, mat), squares in groups.items():
+        normal = tuple(sign if i == axis else 0 for i in range(3))
         remain = squares.copy()
         for u, v in sorted(squares, key=lambda p: (p[1], p[0])):
             if (u, v) not in remain:
@@ -94,55 +100,66 @@ def exposed_surfaces(voxels: list[list[int]], max_quads: int = 250_000) -> list[
                 natural_sign = 1
             if natural_sign != sign:
                 verts = (verts[0], verts[3], verts[2], verts[1])
-            normal = tuple(sign if i == axis else 0 for i in range(3))
             result.append(Surface(verts, mat, normal, w*h))
             if len(result) > max_quads:
                 raise NativeViewerError('NATIVE_FACE_BUDGET_EXCEEDED')
     return result
 
 
-
-def material_boundary_segments(voxels: list[list[int]]) -> list[tuple]:
-    """Exact SOURCE material borders on coplanar *exposed* unit faces.
-
-    Merged quads may meet only along part of an edge (T junction); comparing
-    full rectangle edges silently loses these borders. Use unit face lattice
-    coordinates to preserve boundaries without adding any Minecraft blocks.
-    Returns (start_xyz, end_xyz, face_normal) for each unique coplanar border.
-    """
-    occupied = {(x, y, z): mat for x, y, z, mat in voxels}
-    if len(occupied) != len(voxels):
-        raise NativeViewerError('NATIVE_DUPLICATE_CELL')
-    faces = {}
-    for (x, y, z), material in occupied.items():
-        for axis in range(3):
-            for sign in (-1, 1):
-                neighbor = [x, y, z]
-                neighbor[axis] += sign
-                if tuple(neighbor) in occupied:
-                    continue
-                u, v = ((y, z), (x, z), (x, y))[axis]
-                plane = (x, y, z)[axis] + (sign > 0)
-                faces[(axis, sign, plane, u, v)] = material
+def _boundaries_from_groups(groups, occupied):
+    # No two materials can meet in a one-material display.
+    if len(set(occupied.values())) <= 1:
+        return []
     segments = []
-    for (axis, sign, plane, u, v), material in faces.items():
+    for (axis, sign, plane, mat), squares in groups.items():
         normal = tuple(sign if i == axis else 0 for i in range(3))
-        for du, dv in ((1, 0), (0, 1)):
-            if faces.get((axis, sign, plane, u+du, v+dv), material) == material:
-                continue
-            if du:
-                a, b = (u+1, v), (u+1, v+1)
-            else:
-                a, b = (u, v+1), (u+1, v+1)
-            def xyz(uv):
-                return ((plane, uv[0], uv[1]),
-                        (uv[0], plane, uv[1]),
-                        (uv[0], uv[1], plane))[axis]
-            segments.append((xyz(a), xyz(b), normal))
+        base = plane - (sign > 0)
+        outside = base + sign
+        if axis == 0:
+            def xyz(p, u, v): return (p, u, v)
+        elif axis == 1:
+            def xyz(p, u, v): return (u, p, v)
+        else:
+            def xyz(p, u, v): return (u, v, p)
+        for u, v in squares:
+            # Same-material neighbor faces cannot create material borders.
+            # A different-material neighbor must itself be exposed on this plane.
+            if (u+1, v) not in squares:
+                other = occupied.get(xyz(base, u+1, v))
+                if other is not None and other != mat and xyz(outside, u+1, v) not in occupied:
+                    segments.append((xyz(plane, u+1, v), xyz(plane, u+1, v+1), normal))
+            if (u, v+1) not in squares:
+                other = occupied.get(xyz(base, u, v+1))
+                if other is not None and other != mat and xyz(outside, u, v+1) not in occupied:
+                    segments.append((xyz(plane, u, v+1), xyz(plane, u+1, v+1), normal))
     return segments
 
 
-def native_mesh_scene(scene: dict, cut_level: int | None = None,
+def exposed_surfaces(voxels: list[list[int]], max_quads: int = 250_000) -> list[Surface]:
+    """Exact, camera-independent greedy SOURCE surface mesh."""
+    if not isinstance(max_quads, int) or max_quads < 1:
+        raise ValueError('Invalid face limit')
+    return _merge_exposed_groups(_exposed_face_groups(_occupied_cells(voxels)), max_quads)
+
+
+def material_boundary_segments(voxels: list[list[int]]) -> list[tuple]:
+    """Exact exposed coplanar unit edges, including partial-edge T junctions."""
+    occupied = _occupied_cells(voxels)
+    if len(set(occupied.values())) <= 1:
+        return []
+    return _boundaries_from_groups(_exposed_face_groups(occupied), occupied)
+
+
+def _surface_mesh_and_boundaries(voxels, max_quads=250_000):
+    """Reuse the exposed face groups for both render layers; no global cache."""
+    if not isinstance(max_quads, int) or max_quads < 1:
+        raise ValueError('Invalid face limit')
+    occupied = _occupied_cells(voxels)
+    groups = _exposed_face_groups(occupied)
+    return _merge_exposed_groups(groups, max_quads), _boundaries_from_groups(groups, occupied)
+
+
+def _validated_visible_scene(scene: dict, cut_level: int | None = None,
                       section_axis: str = 'y', section_level: int | None = None,
                       section_side: str = 'low'):
     """Enforce inert, bounded display input before any rendering operation."""
@@ -168,7 +185,21 @@ def native_mesh_scene(scene: dict, cut_level: int | None = None,
         visible = [p for p in voxels if p[coordinate] <= section_level]
     else:
         visible = [p for p in voxels if p[coordinate] >= section_level]
-    return validated, visible, exposed_surfaces(visible) if visible else []
+    return validated, visible
+
+
+def native_mesh_scene(scene: dict, cut_level: int | None = None,
+                      section_axis: str = 'y', section_level: int | None = None,
+                      section_side: str = 'low'):
+    """Preserve the public mesh-only return contract."""
+    data, visible = _validated_visible_scene(scene, cut_level, section_axis, section_level, section_side)
+    return data, visible, exposed_surfaces(visible) if visible else []
+
+
+def _native_mesh_with_boundaries(scene, section_axis='y', section_level=None, section_side='low'):
+    data, visible = _validated_visible_scene(scene, None, section_axis, section_level, section_side)
+    faces, boundaries = _surface_mesh_and_boundaries(visible) if visible else ([], [])
+    return data, visible, faces, boundaries
 
 
 def interactive_frame_size(width: int, height: int, dragging: bool) -> tuple[int, int]:
@@ -538,7 +569,7 @@ class NativeVoxelPreview(tk.Frame):
             self._schedule(40)
             return
         try:
-            data, visible, faces = native_mesh_scene(
+            data, visible, faces, material_boundaries = _native_mesh_with_boundaries(
                 self.scene, section_axis=self.section_axis, section_level=self.section_level,
                 section_side=self.section_side)
         except (GPUViewerError, NativeViewerError) as exc:
@@ -556,12 +587,12 @@ class NativeVoxelPreview(tk.Frame):
         self._bounds = (min(v[0] for v in visible), max(v[0] for v in visible)+1,
                         min(v[1] for v in visible), max(v[1] for v in visible)+1,
                         min(v[2] for v in visible), max(v[2] for v in visible)+1)
-        self._add_mesh(faces, data['palette'], visible)
+        self._add_mesh(faces, data['palette'], material_boundaries)
         self._add_floor_grid()
         self._add_edit_scope_overlay()
         self._schedule(40)
 
-    def _add_mesh(self, faces, palette, visible):
+    def _add_mesh(self, faces, palette, material_boundaries):
         v = self._vtk
         points = v['vtkPoints']()
         poly_cells = v['vtkCellArray']()
@@ -629,7 +660,6 @@ class NativeVoxelPreview(tk.Frame):
         self._edge_actor = edge_actor
         # Exact partial-edge boundaries from exposed SOURCE unit faces.
         # This also handles T-junctions created by greedy rectangular merging.
-        material_boundaries = material_boundary_segments(visible)
         self._material_boundary_count = len(material_boundaries)
         if material_boundaries:
             accent_points = v['vtkPoints']()
