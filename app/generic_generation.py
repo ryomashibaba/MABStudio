@@ -164,6 +164,41 @@ def _runtime_environment(environ):
     return repo, script, head, env
 
 
+_HOLD_MESSAGES = {
+    'GENERIC_PRIVATE_RUNTIME_BINDING_REQUIRED': '汎用実行用PRIVATE接続が設定されていません',
+    'GENERIC_BOUNDED_PRIVATE_BINDING_REQUIRED': '汎用実行の資源検証用PRIVATE接続がありません',
+    'BOUNDED_PRIVATE_BINDING_REQUIRED': '既存の承認・資源検証接続が不足しています',
+    'BOUNDED_PRIVATE_EVIDENCE_HOLD': '資源検証の証拠が不足または不一致です',
+    'GENERIC_INPUT_TOKEN_BOUND_INVALID': '入力トークン上限の検証に失敗しました',
+    'GENERIC_APPROVAL_DENIED': '今回の正確な要求に対する承認が確認できません',
+    'GENERIC_APPROVAL_REQUEST_MISMATCH': '承認した要求と実際の送信内容が一致しません',
+    'GENERIC_APPROVAL_VERIFIER_ERROR': '既存の承認検証機構が正常に応答しませんでした',
+    'BOUNDED_COMPETING_MODEL_HOLD': '別のローカルモデルが使用中です',
+    'BOUNDED_RESOURCE_HOLD': '現在の資源条件では実行できません',
+    'BOUNDED_PRE_POST_BUDGET_OR_MONITOR_HOLD': '送信直前の資源または監視条件を満たしません',
+    'BOUNDED_FINAL_PRE_POST_HOLD': '最終資源確認に合格しませんでした',
+    'PROJECT_MODEL_LOCK_BINDING_REQUIRED': '既存の共有ロック接続がありません',
+    'PROJECT_MODEL_LOCK_NOT_ACQUIRED': '共有モデル枠を確保できません',
+    'PROJECT_LEASE_LOST': '共有モデル枠の保持を確認できません',
+    'PROJECT_LOCK_RELEASE_UNCONFIRMED': '共有モデル枠の解放を確認できません',
+    'OWNED_SERVICE_STOP_UNCONFIRMED': '専用モデルサービスの停止を確認できません',
+    'PINNED_CLEAN_RESEARCH_HEAD_REQUIRED': '候補のGit HEADまたは作業状態が一致しません',
+    'STUDIO_REQUEST_SHA_MISMATCH': '準備時の要求SHAと一致しません',
+}
+
+
+def generic_hold_message(receipt):
+    """Display only known codes, not arbitrary PRIVATE strings or logs."""
+    value = receipt if isinstance(receipt, dict) else {}
+    reason = value.get('reason')
+    known = isinstance(reason, str) and reason in _HOLD_MESSAGES
+    message = (_HOLD_MESSAGES[reason] + '（' + reason + '）' if known else
+               '既存ownerの診断を確認してください（詳細は非表示）')
+    posts = value.get('modelPostCount')
+    count = str(posts) if type(posts) is int and posts in (0, 1) else '不明'
+    return f'汎用実行HOLD: {message}。報告POST数: {count}。自動再試行なし。'
+
+
 def prepare_generic(*, node_exe, prompt, model, bounds, environ=None,
                     previous_design=None, previous_identity=None):
     if (previous_design is None) != (previous_identity is None):
@@ -189,9 +224,12 @@ def prepare_generic(*, node_exe, prompt, model, bounds, environ=None,
                             encoding='utf-8', errors='strict', timeout=45,
                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     lines = [line for line in result.stdout.splitlines() if line.strip()]
-    if result.returncode or not lines:
-        raise ValueError('Generic POST-free preparation failed')
-    prepared = json.loads(lines[-1])
+    try:
+        prepared = json.loads(lines[-1]) if lines else None
+    except (ValueError, TypeError):
+        prepared = None
+    if result.returncode or not isinstance(prepared, dict):
+        raise ValueError('汎用要求の準備に失敗しました。' + generic_hold_message(prepared))
     prepared = validate_prepared(prepared, prompt=prompt, model=model, bounds=bounds,
                                  out_dir=out_dir, head=head, previous_identity=previous_identity)
     # The source is retained outside the new run directory so the later owned
