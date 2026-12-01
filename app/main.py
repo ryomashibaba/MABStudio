@@ -1047,7 +1047,11 @@ class Studio(tk.Tk):
                 self._refresh_buttons()
                 self.export_btn.configure(state='normal')
                 self.caption.set('前回の建築「'+self.design['title']+'」をSOURCE再検証して復元（ワールド未変更）')
-            self._offer_saved_unapproved_draft()
+            # The draft offer depends on a readable approved-history HEAD.
+            # A failed restore already explains the problem; do not open a
+            # second modal or miscount a corrupt history as a corrupt draft.
+            if problem is None:
+                self._offer_saved_unapproved_draft()
             self.refresh_models()
         self._start('前回のSOURCE建築を安全に再開中（推論・施工なし）', work, done, quiet=True)
 

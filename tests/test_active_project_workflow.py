@@ -94,9 +94,14 @@ def test_auto_reopen_refuses_corrupt_old_source_without_resetting_it(studio,monk
     source_file=app.history.folder/'revisions'/f'{old["revisionId"]}.json'
     source_file.write_text(source_file.read_text(encoding='utf-8').replace('"snapshotSha256"', '"badSnapshotHash"'), encoding='utf-8')
     app._invalidate_scene()
-    monkeypatch.setattr(app,'refresh_models',lambda:None)
+    refreshes = []
+    offers = []
+    monkeypatch.setattr(app,'refresh_models',lambda:refreshes.append(True))
+    monkeypatch.setattr(app,'_offer_saved_unapproved_draft',lambda:offers.append(True))
     app._restore_last_session()
     _complete(app)
+    assert offers == []  # no second modal against an unreadable approved HEAD
+    assert refreshes == [True]
     assert app.scene is None and app.design is None
     assert '安全に開けませんでした' in app.caption.get()
     assert source_file.is_file()
