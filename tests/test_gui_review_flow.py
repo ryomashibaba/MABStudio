@@ -47,7 +47,11 @@ def studio(tmp_path,monkeypatch):
     monkeypatch.setattr(studio_main,'ask_llm',lambda *a,**kw:copy.deepcopy(revised))
     monkeypatch.setattr(studio_main,'verify_loaded_model', lambda provider,model: {'loaded': True, 'inferenceModel': model})
     root=studio_main.Studio()
+    # This fixture represents an already opened project, not startup QA.
+    # Keep deferred startup/model discovery from racing test-supplied state.
+    root.after_cancel(root._startup_after)
     root.model.set('fixture-model')
+    root.prompt.insert('1.0', '現在の作品を修正してください。')
     root._display_design(orig,scenes[orig['title']],'OFFLINE_SAMPLE','','original')
     try:
         yield root,calls

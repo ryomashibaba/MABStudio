@@ -34,11 +34,15 @@ def compiler(d):
         assert e['shape'] == 'box'
         x,y,z = e['origin']
         a,b,c = e['size']
-        for p in ((i,j,k) for i in range(x,x+a) for j in range(y,y+b) for k in range(z,z+c)):
-            if e['mode'] == 'cut':
-                cells.pop(p,None)
-            else:
-                cells[p] = MATERIALS.index(e['material'])
+        repeat = e.get('repeat', {'count': 1, 'offset': [0, 0, 0]})
+        dx, dy, dz = repeat['offset']
+        for n in range(repeat['count']):
+            for p in ((i+n*dx,j+n*dy,k+n*dz) for i in range(x,x+a)
+                      for j in range(y,y+b) for k in range(z,z+c)):
+                if e['mode'] == 'cut':
+                    cells.pop(p,None)
+                else:
+                    cells[p] = MATERIALS.index(e['material'])
     primitives = [[*p,m,p[1]//5] for p,m in sorted(cells.items())]
     h = lambda obj: hashlib.sha256(json.dumps(obj,sort_keys=True).encode()).hexdigest()
     return dict(designOnly=True, readiness='NOT_PREPARED', worldCoordinates=None, worldContacts=0,

@@ -56,7 +56,7 @@ def test_bridge_shows_offending_element_only_after_engine_rejects(tmp_path, monk
         "if (d?.elements?.[0]?.size?.[1] > 5) throw Error('B143_OUTSIDE_LOCAL_BOUNDS');"
         "if (d?.schema !== SCHEMA || d?.designOnly !== true) throw Error('BAD_SCHEMA');")
     assert reject != original_module
-    (root / core.ENGINE_FILE).write_text(reject)
+    (root / core.ENGINE_FILE).write_bytes(reject.encode('utf-8'))
     monkeypatch.setattr(core, 'APPROVED_B143_SOURCE_SHA256', hashlib.sha256(reject.encode()).hexdigest())
     with pytest.raises(core.StudioError) as exc:
         core.run_bridge(root, _design({'id': 'top', 'shape':'box', 'mode':'add',

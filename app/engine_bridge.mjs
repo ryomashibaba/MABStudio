@@ -26,4 +26,14 @@ async function main() {
   fs.writeFileSync(output, JSON.stringify(scene), {encoding: 'utf8', flag: 'wx'});
   process.stdout.write(JSON.stringify({ok:true,sourceSha256:scene.sourceSha256,voxels:scene.primitives.length}) + '\n');
 }
-main().catch(e => {process.stderr.write(String(e?.message || e) + '\n');process.exitCode=1;});
+main().catch(e => {
+  // A denied resource is essential for diagnosing Windows path differences.
+  // Never retry with broader permissions or report input/model content.
+  if (e?.code === 'ERR_ACCESS_DENIED') {
+    process.stderr.write('B143_NODE_PERMISSION_DENIED ' + JSON.stringify({
+      permission: e.permission, resource: e.resource}) + '\n');
+  } else {
+    process.stderr.write(String(e?.message || e) + '\n');
+  }
+  process.exitCode=1;
+});
