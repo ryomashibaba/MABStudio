@@ -71,10 +71,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           python -m pip install pyinstaller
-          python -m PyInstaller --noconfirm --clean --onedir --windowed --name MABStudio --paths . --collect-all vtkmodules --hidden-import vtkmodules.vtkRenderingOpenGL2 --hidden-import vtkmodules.vtkIOImage --add-data 'app/engine_bridge.mjs;app' --add-data 'app/gpu_viewer_assets;app/gpu_viewer_assets' --add-data 'app/education_runtime;app/education_runtime' app/main.py
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name MABStudio --paths . --collect-all vtkmodules --hidden-import vtkmodules.vtkRenderingOpenGL2 --hidden-import vtkmodules.vtkIOImage --add-data 'app/engine_bridge.mjs;app' --add-data 'app/v11_review_compiler.mjs;app' --add-data 'app/gpu_viewer_assets;app/gpu_viewer_assets' --add-data 'app/education_runtime;app/education_runtime' app/main.py
           python -m app.node_packaging dist/MABStudio
           if ($LASTEXITCODE -ne 0) { throw 'NODE_PACKAGING_AND_LICENSE_FAILED' }
           if (!(Test-Path 'dist/MABStudio/MABStudio.exe')) { throw 'EXE_MISSING' }
+          $compiler = 'dist/MABStudio/_internal/app/v11_review_compiler.mjs'
+          if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw 'PACKAGED_V11_B143_MISSING' }
+          if ((Get-FileHash -LiteralPath $compiler -Algorithm SHA256).Hash.ToLowerInvariant() -ne '477c4306689d9fa62e91cefb30fa2ca877e934479f824585c5f71c7fdb56455d') { throw 'PACKAGED_V11_B143_HASH_MISMATCH' }
       - name: Audit actual bundled Node.js and SocketBE, write runtime manifest
         shell: pwsh
         run: |

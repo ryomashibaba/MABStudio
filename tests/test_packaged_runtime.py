@@ -176,3 +176,18 @@ def test_release_audit_checks_private_node_permission_and_socket_import(tmp_path
     assert any('--permission' in args for args,_ in calls)
     assert any('--self-test' in args for args,_ in calls)
     assert any('socket-be' in ' '.join(args) for args,_ in calls)
+
+
+@pytest.mark.parametrize('path', ['build_windows.bat', 'build_windows_native.bat',
+                                  '.github/workflows/windows-build.yml'])
+def test_windows_build_bundles_fixed_v11_review_compiler(path):
+    # EngineManager.install(V11_ENGINE_SHA) loads this sibling offline.
+    # A baseline-engine smoke test alone does not exercise this requirement.
+    root = Path(__file__).resolve().parents[1]
+    source = (root / path).read_text(encoding='utf-8-sig').replace('\\', '/')
+    commands = [line for line in source.splitlines() if '-m PyInstaller ' in line]
+    assert commands
+    for command in commands:
+        assert any(flag in command for flag in (
+            '--add-data "app/v11_review_compiler.mjs;app"',
+            "--add-data 'app/v11_review_compiler.mjs;app'"))

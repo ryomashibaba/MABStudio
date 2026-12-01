@@ -15,7 +15,7 @@ if not exist ".venv-native\Scripts\python.exe" (
 )
 ".venv-native\Scripts\python.exe" -m pip install --disable-pip-version-check "vtk==9.6.2" "Pillow>=10,<13" "pyinstaller" || goto :error
 call prepare_education_readonly.bat || goto :error
-".venv-native\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onedir --windowed --name MABStudio --distpath dist-native --paths . --hidden-import vtkmodules.vtkRenderingOpenGL2 --add-data "app\engine_bridge.mjs;app" --add-data "app\gpu_viewer_assets;app\gpu_viewer_assets" --add-data "app\education_runtime;app\education_runtime" app\main.py || goto :error
+".venv-native\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onedir --windowed --name MABStudio --distpath dist-native --paths . --hidden-import vtkmodules.vtkRenderingOpenGL2 --add-data "app\engine_bridge.mjs;app" --add-data "app\v11_review_compiler.mjs;app" --add-data "app\gpu_viewer_assets;app\gpu_viewer_assets" --add-data "app\education_runtime;app\education_runtime" app\main.py || goto :error
 ".venv-native\Scripts\python.exe" -m app.node_packaging "dist-native\MABStudio" || goto :error
 ".venv-native\Scripts\python.exe" -m app.release_audit "dist-native\MABStudio" || goto :error
 ".venv-native\Scripts\python.exe" -m app.native_license "dist-native\MABStudio" || goto :error
