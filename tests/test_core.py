@@ -125,3 +125,28 @@ def test_fail_closed_bad_archive_paths(tmp_path):
     for path in ('../../evil', 'C:/evil.js', 'sub/../../evil'):
         with pytest.raises(core.StudioError):
             core._safe_extract_zip(make_archive({path:'no'}),tmp_path/'extract')
+
+
+@pytest.mark.skipif(shutil.which('node') is None, reason='Node needed')
+def test_bridge_uses_same_resolved_paths_for_permissions_and_io(tmp_path, monkeypatch):
+    engine = fake_engine(tmp_path/'engine')
+    original_run = core.subprocess.run
+    seen = []
+    def run(args, **kwargs):
+        seen.append(args)
+        script, command, engine_arg, input_arg, output_arg = args[-5:]
+        assert command == 'compile'
+        assert '--permission' in args
+        assert '--allow-fs-read=' + script in args
+        assert '--allow-fs-read=' + str(Path(engine_arg)/core.ENGINE_FILE) in args
+        assert '--allow-fs-read=' + input_arg in args
+        assert '--allow-fs-write=' + output_arg in args
+        assert Path(input_arg).parent == Path(kwargs['cwd'])
+        assert Path(output_arg).parent == Path(kwargs['cwd'])
+        assert Path(input_arg) == Path(input_arg).resolve()
+        assert kwargs['encoding'] == 'utf-8'
+        assert not any(v.endswith('=*') for v in args)
+        return original_run(args, **kwargs)
+    monkeypatch.setattr(core.subprocess, 'run', run)
+    assert core.compatibility_check(engine)['voxels'] == 192
+    assert len(seen) == 1

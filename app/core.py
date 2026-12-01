@@ -306,15 +306,19 @@ def _safe_vec3(value: object) -> bool:
 
 def run_bridge(engine: Path, design: dict, timeout: int = 60) -> dict:
     """The Node bridge imports the *actual installed MAB module*, never a copy."""
+    engine = engine.resolve()
     _source_sha256(engine)
     with tempfile.TemporaryDirectory(prefix="mab-studio-compile-") as d:
-        tmp = Path(d)
+        # Windows TEMP can contain DOS 8.3 aliases. Node grants compare
+        # path spellings: use the same resolved paths for grants and I/O.
+        tmp = Path(d).resolve(strict=True)
         inp = tmp / "design.json"
         out = tmp / "scene.json"
         inp.write_text(json.dumps(design, ensure_ascii=False), encoding="utf-8")
-        args = _sandbox_node_args(node_binary(), engine, inp, out) + ["compile", str(engine.resolve()), str(inp), str(out)]
+        args = _sandbox_node_args(node_binary(), engine, inp, out) + ["compile", str(engine), str(inp), str(out)]
         try:
-            r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=d)
+            r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                               timeout=timeout, cwd=str(tmp))
         except subprocess.TimeoutExpired as e:
             raise StudioError("MAB SOURCE検証が時間切れになりました") from e
         if r.returncode:
