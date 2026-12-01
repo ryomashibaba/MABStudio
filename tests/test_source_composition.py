@@ -23,7 +23,10 @@ def compile_boxes(design):
                         else:
                             cells[x,y,z] = e['material']
     palette = ['stone','wood']
-    return {'layerNames':palette,'primitives':[[*p,palette.index(m),0] for p,m in sorted(cells.items())]}
+    return dict(layerNames=palette, primitives=[[*p,palette.index(m),0] for p,m in sorted(cells.items())],
+                designOnly=True, readiness='NOT_PREPARED', worldCoordinates=None, worldContacts=0,
+                BuildPlan={'operations': []}, stats=dict(voxels=len(cells), constructionApproved=False),
+                sourceSha256='a'*64, geometrySha256='b'*64)
 
 
 def box(id='x', origin=(0,0,0), size=(2,2,2), material='stone', mode='add', **kw):
