@@ -4,13 +4,15 @@ from uuid import uuid4
 
 from app.core import StudioError
 from app.revisions import _cells
+from app.source_transform import transform_source
 
 
-def compose_sources(base, addition, offset, bounds, compile_design):
+def compose_sources(base, addition, offset, bounds, compile_design, *, rotation=0, mirror=False):
     """Keep both compiled components exactly; reject cross-component cuts.
 
     offset is the translation of the added SOURCE origin, not a world position.
-    bounds is the user-selected canvas cap. No geometry is clipped or rescaled.
+    bounds is the user-selected canvas cap. Rotation and reflection act on the
+    added SOURCE's local canvas before translation. No geometry is clipped or rescaled.
     """
     if (not isinstance(offset, tuple) or len(offset) != 3 or
             any(type(v) is not int or abs(v) > 128 for v in offset)):
@@ -21,7 +23,8 @@ def compose_sources(base, addition, offset, bounds, compile_design):
                 for k, n in zip(axes, (128, 96, 128))) or
             bounds['width'] * bounds['height'] * bounds['depth'] > 500000):
         raise StudioError('合成範囲が現行B143の上限を超えています')
-    first, second = compile_design(base), compile_design(addition)
+    first = compile_design(base)
+    addition, second = transform_source(addition, rotation, mirror, compile_design)
     expected = _cells(first)
     for pos, material in _cells(second).items():
         target = tuple(pos[i] + offset[i] for i in range(3))
