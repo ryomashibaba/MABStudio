@@ -1703,9 +1703,7 @@ class Studio(tk.Tk):
     def install_baseline(self):
         if self.pending_revision is not None:
             return
-        self._start('B143エンジンを検証して初期導入中',lambda:self.manager.install(BASELINE_SHA),
-                    lambda r:(self._invalidate_scene(),self._update_engine_label(),
-                              self.caption.set('B143導入とSOURCE互換性試験が完了（施工は無効）')))
+        self._startup()
 
     def save_branch(self):
         try:
@@ -2203,6 +2201,12 @@ class Studio(tk.Tk):
     def prepare_generic_design(self, *, revision=False):
         if self.busy or self.pending_revision is not None:
             return
+        if self.manager.active_path is None or self.manager.active_sha != V11_ENGINE_SHA:
+            messagebox.showwarning('汎用造形に必要なB143',
+                '汎用生成には繰り返し・階段形状に対応した審査済みV11 B143が必要です。'
+                '旧版を保持している場合は、保存済み作品・未承認案を確認してからStudioを再起動してください。'
+                'モデルには送信していません。')
+            return
         prompt = self.prompt.get('1.0', 'end').strip()
         model = self.model.get().strip()
         if self.llm_provider.get() != 'Ollama' or model != V11_STUDIO_MODEL:
@@ -2257,9 +2261,11 @@ class Studio(tk.Tk):
             return prepare_generic(node_exe=node_binary(), prompt=prompt,
                                    model=model, bounds=bounds, **options)
         def done(prepared):
+            if self.manager.active_sha != engine_sha or self.manager.active_path is None:
+                raise StudioError('準備中にB143が変わりました。実行しないでください。')
             if previous is not None:
                 head = self.history.head()
-                if (self.manager.active_sha != engine_sha or head is None or
+                if (head is None or
                         head['revisionId'] != previous['revisionId'] or
                         (self.current_snapshot or {}).get('revisionId') != previous['revisionId']):
                     raise StudioError('準備中に修正元が変わりました。実行しないでください。')
