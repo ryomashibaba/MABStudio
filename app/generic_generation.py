@@ -152,8 +152,9 @@ def _runtime_environment(environ):
     def git(*args):
         return subprocess.run(['git', '-C', str(repo), *args], check=True,
                               capture_output=True, text=True, timeout=10).stdout.strip()
-    if git('rev-parse', 'HEAD') != head or git('status', '--porcelain=v1', '--untracked-files=normal'):
-        raise ValueError('Generic candidate must be clean and match configured SHA')
+    if (git('rev-parse', 'HEAD') != head or not git('branch', '--show-current') or
+            git('status', '--porcelain=v1', '--untracked-files=normal')):
+        raise ValueError('Generic candidate must be on a clean branch and match configured SHA')
     script = repo / 'scripts' / 'r125-local-architecture-plan-owned.mjs'
     if not script.is_file():
         raise ValueError('Generic owned runner missing')
