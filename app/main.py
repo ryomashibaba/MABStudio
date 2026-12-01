@@ -1328,7 +1328,10 @@ class Studio(tk.Tk):
                   '修正案を取り消す' if can_undo_revision else '前に戻す'))
         if hasattr(self, 'generic_prepare_btn'):
             self.generic_prepare_btn.configure(state='normal' if ready and self.manager.active_path else 'disabled')
-        self.import_v11_btn.configure(state='normal' if ready and self.manager.active_path else 'disabled')
+        can_import_draft_result = (not self.busy and self._is_generic_new_draft(self.pending_revision)
+            and bool((getattr(self, '_generic_prepared_request', None) or {}).get('studioDraftRevision')))
+        self.import_v11_btn.configure(state='normal' if (ready or can_import_draft_result)
+                                      and self.manager.active_path else 'disabled')
         self.open_draft_btn.configure(state='normal' if ready and self.manager.active_path else 'disabled')
         self.load_btn.configure(state='normal' if ready else 'disabled')
         self.browse_btn.configure(state='normal' if ready else 'disabled')
@@ -1350,7 +1353,8 @@ class Studio(tk.Tk):
                 text='未承認案を保存し直す' if saved_current else '未承認の案を保存')
             self.approve_draft_btn.configure(text='承認・保存' if new_draft else '修正案を承認')
             self.compare_draft_btn.configure(
-                state='normal' if not self.busy and self.scene is not None else 'disabled')
+                state='normal' if not self.busy and (self.scene is not None
+                    or self.pending_revision.get('previousDraft') is not None) else 'disabled')
         self.edu_live_btn.configure(state='normal' if not self.busy else 'disabled')
         self.edu_btn.configure(state='normal' if (FORMAL_ART_ADOPTION_VERIFIED and ready
             and self.current_snapshot is not None and self.scene is not None
@@ -1489,19 +1493,20 @@ class Studio(tk.Tk):
         mode = self.view_mode.get()
         active_scene = candidate['scene'] if candidate else self.scene
         active_delta = candidate['delta'] if candidate else self.delta
+        previous_draft = candidate.get('previousDraft') if candidate else None
         if mode == '修正案（未承認）':
             self._show_view_scene(active_scene, preserve_camera=preserve_camera)
             if candidate is None:
                 self.status.set('未承認の修正案はありません。承認済み設計を表示しています。')
         elif mode == '変更差分':
-            if candidate is not None and candidate.get('kind') == 'new':
+            if candidate is not None and candidate.get('kind') == 'new' and previous_draft is None:
                 # A new project has no comparable parent. Showing the old
                 # approved building here looks like the NEW candidate and can
                 # lead to approving an unseen design.
                 self._show_view_scene(active_scene, preserve_camera=preserve_camera)
                 self.status.set('新規生成案には比較元がありません。未承認の新しい建築を表示しています。')
             elif active_delta is None or not any(active_delta['counts'][p] for p in ('added','removed','replaced')):
-                self._show_view_scene(self.scene or active_scene, preserve_camera=preserve_camera)
+                self._show_view_scene(active_scene, preserve_camera=preserve_camera)
                 self.status.set('変更差分がありません。通常モデルを表示します。')
             else:
                 self._show_view_scene(diff_preview_scene(active_delta, active_scene), preserve_camera=preserve_camera)
@@ -1527,11 +1532,13 @@ class Studio(tk.Tk):
                     self._show_view_scene(unmerged, preserve_camera=preserve_camera)
                     self.status.set(str(exc))
         else:
-            self._show_view_scene(self.scene or active_scene, preserve_camera=preserve_camera)
+            comparison = previous_draft['scene'] if previous_draft else (self.scene or active_scene)
+            self._show_view_scene(comparison, preserve_camera=preserve_camera)
         self._sync_section_controls()
         if self.pending_revision is not None:
             self.compare_draft_btn.configure(
-                text='修正案を見る' if mode == '建築のみ' else '元の建築を見る')
+                text='修正案を見る' if mode == '建築のみ' else
+                     ('修正前の案を見る' if previous_draft else '元の建築を見る'))
 
     def _start_education_server(self):
         if not FORMAL_ART_ADOPTION_VERIFIED:
@@ -2032,7 +2039,8 @@ class Studio(tk.Tk):
         No model inference, conversion, accepted history writes, or world I/O.
         The frozen SHA-checked B143 is the only geometry compiler.
         """
-        if self.busy or self.pending_revision is not None:
+        if self.busy or (self.pending_revision is not None and
+                not self._is_generic_new_draft(self.pending_revision)):
             return
         engine = self.manager.active_path
         if engine is None:
@@ -2043,9 +2051,94 @@ class Studio(tk.Tk):
             filetypes=[('B143 SOURCE JSON', '*.json')])
         if not filename:
             return False
+        if self.pending_revision is not None:
+            if Path(filename).name != GENERIC_RECEIPT_NAME:
+                messagebox.showwarning('未承認案を保護', '準備した汎用修正の完了レシートを選んでください。')
+                return False
+            return self._import_generic_draft_run(Path(filename).parent)
         if Path(filename).name == GENERIC_RECEIPT_NAME:
             return self._import_generic_run(Path(filename).parent)
         return self._import_v11_filename(filename)
+
+    @staticmethod
+    def _is_generic_new_draft(candidate):
+        return (isinstance(candidate, dict) and candidate.get('kind') == 'new'
+                and candidate.get('provider') == 'GENERIC_OWNED_REVIEW')
+
+    def _check_generic_draft_base(self, candidate, engine_sha, prepared=None):
+        if (not self._is_generic_new_draft(candidate) or self.pending_revision is not candidate
+                or engine_sha != V11_ENGINE_SHA or self.manager.active_sha != engine_sha
+                or self.manager.active_path is None or candidate.get('engineSha') != engine_sha):
+            raise StudioError('未承認汎用案またはB143が変更されました')
+        head = self.history.head()
+        head_id = head['revisionId'] if head else None
+        if candidate.get('expectedHead') != head_id:
+            raise StudioError('承認済み履歴HEADが変わりました')
+        if prepared is not None and (prepared.get('studioDraftRevision') is not True
+                or prepared.get('mode') != 'revision' or prepared.get('studioParentId') != head_id
+                or candidate['scene']['sourceSha256'] != prepared.get('previousSourceSha256')
+                or candidate['scene']['geometrySha256'] != prepared.get('previousGeometrySha256')):
+            raise StudioError('準備した修正要求と現在の未承認案が一致しません')
+
+    def _import_generic_draft_run(self, directory):
+        """Apply one settled external owned revision to the current NEW draft."""
+        if self.busy:
+            return False
+        candidate = self.pending_revision
+        prepared = copy.deepcopy(getattr(self, '_generic_prepared_request', None))
+        engine, engine_sha = self.manager.active_path, self.manager.active_sha
+        try:
+            if not prepared or Path(prepared['outDir']).resolve() != Path(directory).resolve():
+                raise StudioError('現在準備した汎用修正の完了レシートだけを読み込めます')
+            self._check_generic_draft_base(candidate, engine_sha, prepared)
+            original = copy.deepcopy(candidate['design'])
+            original_scene = copy.deepcopy(candidate['scene'])
+            scope = normalize_edit_scope(copy.deepcopy(prepared.get('studioEditScope')))
+        except (StudioError, OSError, ValueError, KeyError) as exc:
+            messagebox.showerror('未承認案の保護', str(exc))
+            return False
+
+        def work():
+            result = read_generic_run(directory,
+                load_design=lambda p: read_external_b143_source(p, allow_v11_shapes=True),
+                compile_design=lambda design: run_bridge(engine, design),
+                expected_previous_design=original,
+                expected_request_sha=prepared['requestSha256'],
+                expected_model=prepared['model'], expected_head=prepared['headSha'],
+                expected_prompt=prepared['studioPrompt'],
+                bounds_limit=prepared['effectiveBoundsLimit'])
+            if result['kind'] != 'revision':
+                raise StudioError('修正要求に新規生成の結果を適用できません')
+            before = result['previousScene']
+            if (before['sourceSha256'] != original_scene['sourceSha256'] or
+                    before['geometrySha256'] != original_scene['geometrySha256']):
+                raise StudioError('未承認修正元の再現に失敗しました')
+            result['delta'] = assert_changes_within_scope(before, result['scene'], scope)
+            return result
+
+        def done(result):
+            self._check_generic_draft_base(candidate, engine_sha, prepared)
+            if (candidate['design'] != original or
+                    getattr(self, '_generic_prepared_request', None) != prepared):
+                raise StudioError('受入中に修正元または要求が変わりました')
+            candidate['previousDraft'] = dict(design=original, scene=original_scene,
+                provider=candidate['provider'], model=candidate['model'],
+                editScope=copy.deepcopy(candidate.get('editScope')))
+            candidate.update(design=result['design'], scene=result['scene'],
+                delta=result['delta'], editScope=scope, model=result['report']['model'])
+            self._generic_prepared_request = None
+            self.edit_scope = copy.deepcopy(scope)
+            self.edit_scope_radius.set(str(scope['radius']) if scope else '2')
+            self._update_edit_scope_label()
+            self.view_mode.set('修正案（未承認）')
+            self._refresh_view(preserve_camera=True)
+            self._refresh_buttons()
+            counts = result['delta']['counts']
+            self.caption.set(f'未承認汎用案を修正 | 追加{counts["added"]} / 削除{counts["removed"]} / 交換{counts["replaced"]}')
+            self.status.set('修正前の案に戻せます。承認済み履歴とMinecraftは未変更です。')
+
+        self._start('未承認汎用案の修正結果をB143で検証中', work, done)
+        return True
 
     def _import_generic_run(self, directory):
         if self.busy or self.pending_revision is not None:
@@ -2198,8 +2291,11 @@ class Studio(tk.Tk):
                     '）。要素を変えず固定B143で再検証済み。')
             return candidate, scene, note
 
-    def prepare_generic_design(self, *, revision=False):
-        if self.busy or self.pending_revision is not None:
+    def prepare_generic_design(self, *, revision=False, draft=False):
+        if self.busy or (self.pending_revision is not None and not draft):
+            return
+        draft_base = self.pending_revision if draft else None
+        if draft and (not revision or not self._is_generic_new_draft(draft_base)):
             return
         if self.manager.active_path is None or self.manager.active_sha != V11_ENGINE_SHA:
             messagebox.showwarning('汎用造形に必要なB143',
@@ -2220,7 +2316,20 @@ class Studio(tk.Tk):
         engine = self.manager.active_path
         engine_sha = self.manager.active_sha
         initial = '128,96,128'
-        if revision:
+        if draft:
+            try:
+                self._check_generic_draft_base(draft_base, engine_sha)
+                previous = copy.deepcopy(draft_base)
+                previous['sourceSha256'] = previous['scene']['sourceSha256']
+                previous['geometrySha256'] = previous['scene']['geometrySha256']
+                scope = normalize_edit_scope(copy.deepcopy(self.edit_scope or previous.get('editScope')))
+                prompt = self._scope_revision_instruction(prompt, scope)
+                dims = previous['design']['bounds']
+                initial = ','.join(str(dims[k]) for k in ('width', 'height', 'depth'))
+            except (StudioError, OSError, ValueError, KeyError) as exc:
+                messagebox.showerror('汎用修正元', str(exc))
+                return
+        elif revision:
             try:
                 previous = self.history.head()
                 if (engine is None or previous is None or
@@ -2263,7 +2372,18 @@ class Studio(tk.Tk):
         def done(prepared):
             if self.manager.active_sha != engine_sha or self.manager.active_path is None:
                 raise StudioError('準備中にB143が変わりました。実行しないでください。')
-            if previous is not None:
+            if draft:
+                if self.pending_revision is not draft_base:
+                    raise StudioError('準備中に未承認案が切り替わりました')
+                self._check_generic_draft_base(draft_base, engine_sha)
+                if (draft_base['design'] != previous['design'] or
+                        draft_base['scene']['sourceSha256'] != previous['sourceSha256'] or
+                        draft_base['scene']['geometrySha256'] != previous['geometrySha256']):
+                    raise StudioError('準備中に未承認案が変わりました')
+                prepared['studioDraftRevision'] = True
+                prepared['studioParentId'] = previous['expectedHead']
+                prepared['studioEditScope'] = scope
+            elif previous is not None:
                 head = self.history.head()
                 if (head is None or
                         head['revisionId'] != previous['revisionId'] or
@@ -2273,6 +2393,7 @@ class Studio(tk.Tk):
                 prepared['studioEditScope'] = scope
             prepared['studioPrompt'] = prompt
             self._generic_prepared_request = prepared
+            self._refresh_buttons()
             cap = prepared['effectiveBoundsLimit']
             self.status.set(f'汎用要求準備完了（POST 0）: XYZ {cap["width"]}, {cap["height"]}, {cap["depth"]}。実行には新しい承認が必要です。')
             messagebox.showinfo('汎用要求を準備しました',
@@ -2741,7 +2862,7 @@ class Studio(tk.Tk):
         if self.busy or candidate is None or candidate.get('kind') != 'new':
             return
         if candidate.get('provider') == 'GENERIC_OWNED_REVIEW':
-            messagebox.showinfo('汎用AI修正は未接続', 'この案は保存・再読込できます。汎用AI修正が接続されるまで、旧AI経路には送信しません。')
+            self.prepare_generic_design(revision=True, draft=True)
             return
         engine = self.manager.active_path
         instruction = self.prompt.get('1.0', 'end').strip()
@@ -2877,6 +2998,9 @@ class Studio(tk.Tk):
             self.edit_scope_radius.set(str(self.edit_scope['radius']) if self.edit_scope else '2')
             self._update_edit_scope_label()
             del candidate['previousDraft']  # One step back; no hidden redo chain.
+            candidate['delta'] = None
+            if self._is_generic_new_draft(candidate):
+                self._generic_prepared_request = None
             self.view_mode.set('修正案（未承認）')
             self._refresh_view()
             self._refresh_buttons()
