@@ -50,6 +50,7 @@ from app.revisions import (GENERIC_AUTHORING_MODE, RevisionStore, compare_scenes
 from app.terrain import inspect_mcworld, read_mcworld_terrain, create_overlay_scene
 from app.terrain_context import add_terrain_context
 from app.source_composition import compose_sources
+from app.detail_edit import MATERIALS as DETAIL_MATERIALS, edit_detail
 
 
 class Studio(tk.Tk):
@@ -453,6 +454,7 @@ class Studio(tk.Tk):
             x, y, z = self.edit_scope['selected']
             self.edit_scope_label.configure(text=f'セル {x}, {y}, {z} ±{self.edit_scope["radius"]}')
             self.clear_edit_scope_btn.configure(state='normal')
+        self._refresh_detail_edit_button()
 
     def clear_edit_scope(self):
         self.edit_scope = None
@@ -715,6 +717,9 @@ class Studio(tk.Tk):
                                                command=self.clear_edit_scope,
                                                style='Quiet.TButton', state='disabled')
         self.clear_edit_scope_btn.pack(side='right')
+        self.detail_edit_btn = ttk.Button(editbar, text='細部編集',
+            command=self.show_detail_editor, style='Quiet.TButton', state='disabled')
+        self.detail_edit_btn.pack(side='right', padx=(0, 5))
 
         self.reviewbar = ttk.Frame(right, style='Panel.TFrame')
         self.reviewbar.columnconfigure(0, weight=1)
@@ -1374,6 +1379,7 @@ class Studio(tk.Tk):
                                         and self.manager.active_path else 'disabled')
         self.compare_draft_btn.configure(state='normal' if not self.busy and self.pending_revision else 'disabled')
         self.edit_scope_btn.configure(state='normal' if not self.busy and self.preview.scene else 'disabled')
+        self._refresh_detail_edit_button()
         self.edit_scope_radius_box.configure(state='normal' if self.preview.scene else 'disabled')
         if self.pending_revision is not None:
             saved_current = (self.pending_revision.get('savedDraftSourceSha')
@@ -2193,6 +2199,134 @@ class Studio(tk.Tk):
             return self._import_generic_run(Path(filename).parent)
         return self._import_v11_filename(filename)
 
+    def _detail_edit_available(self):
+        if (self.busy or self.edit_scope is None or self.manager.active_path is None
+                or self.manager.active_sha != V11_ENGINE_SHA):
+            return False
+        if self.pending_revision is not None:
+            return self._is_generic_new_draft(self.pending_revision)
+        return self.design is not None and self.scene is not None and self.current_snapshot is not None
+
+    def _refresh_detail_edit_button(self):
+        if hasattr(self, 'detail_edit_btn'):
+            self.detail_edit_btn.configure(state='normal' if self._detail_edit_available() else 'disabled')
+
+    def show_detail_editor(self):
+        """Exact manual edits to the current verified SOURCE; never send to AI."""
+        if not self._detail_edit_available():
+            return
+        candidate = self.pending_revision
+        base = candidate['design'] if candidate is not None else self.design
+        scene = candidate['scene'] if candidate is not None else self.scene
+        mode = '修正案（未承認）' if candidate is not None else '建築のみ'
+        if self.view_mode.get() != mode or self.preview.scene is not scene:
+            messagebox.showinfo('細部編集', '実際に編集する作品の通常3D表示で修正範囲を選択してください。', parent=self)
+            return
+        try:
+            scope = normalize_edit_scope(copy.deepcopy(self.edit_scope))
+            if not any(p[:3] == scope['selected'] for p in scene['primitives']):
+                raise StudioError('選択セルが現在の作品にありません。もう一度3Dで選択してください')
+            head = self.history.head()
+            head_id = head['revisionId'] if head else None
+            head_sha = head.get('snapshotSha256') if head else None
+            engine, engine_sha = self.manager.active_path, self.manager.active_sha
+            if candidate is not None:
+                self._check_generic_draft_base(candidate, engine_sha)
+            elif (head is None or self.current_snapshot['revisionId'] != head_id
+                    or self.current_snapshot['snapshotSha256'] != head_sha
+                    or base != head['design'] or scene['sourceSha256'] != head['sourceSha256']
+                    or scene['geometrySha256'] != head['geometrySha256']):
+                raise StudioError('編集元の表示と保存履歴が一致しません')
+            original, original_scene = copy.deepcopy(base), copy.deepcopy(scene)
+        except (StudioError, OSError, ValueError, TypeError, KeyError) as exc:
+            messagebox.showerror('細部編集', str(exc), parent=self)
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title('細部編集 — AI推論なし')
+        dialog.transient(self)
+        dialog.grab_set()
+        panel = ttk.Frame(dialog, padding=14)
+        panel.pack(fill='both', expand=True)
+        ttk.Label(panel, text=f'中心 {tuple(scope["selected"])} / 周囲 {scope["radius"]} ブロック').pack(anchor='w')
+        ttk.Label(panel, text='キャンバス内の選択範囲だけを変更します。', wraplength=420).pack(anchor='w', pady=(2, 8))
+        operation = tk.StringVar(master=dialog, value='paint')
+        material = tk.StringVar(master=dialog, value=DETAIL_MATERIALS[0])
+        for value, title in (
+                ('paint', '材質変更（空洞はそのまま）'),
+                ('carve', '切り抜き（選択範囲を削除）'),
+                ('fill', '充填（空洞も既存セルも指定材質へ）')):
+            ttk.Radiobutton(panel, text=title, variable=operation, value=value).pack(anchor='w', pady=2)
+        ttk.Label(panel, text='材質（切り抜きでは使用しません）').pack(anchor='w', pady=(8, 2))
+        ttk.Combobox(panel, textvariable=material, values=DETAIL_MATERIALS, state='readonly').pack(fill='x')
+        ttk.Label(panel, text='未承認プレビューを作成します。保存・施工は行いません。',
+                  wraplength=420).pack(anchor='w', pady=(8, 8))
+
+        def unchanged():
+            current = self.history.head()
+            if (self.manager.active_path != engine or self.manager.active_sha != engine_sha
+                    or self.pending_revision is not candidate or self.edit_scope != scope
+                    or (current['revisionId'] if current else None) != head_id
+                    or (current.get('snapshotSha256') if current else None) != head_sha):
+                raise StudioError('編集元・範囲・エンジンまたは履歴が変わりました')
+            current_design = candidate['design'] if candidate is not None else self.design
+            current_scene = candidate['scene'] if candidate is not None else self.scene
+            if (current_design != original or current_scene is None
+                    or current_scene['sourceSha256'] != original_scene['sourceSha256']
+                    or current_scene['geometrySha256'] != original_scene['geometrySha256']):
+                raise StudioError('編集元SOURCEが変わりました')
+
+        def apply():
+            if not self._detail_edit_available():
+                return
+            try:
+                unchanged()
+                if self.view_mode.get() != mode or self.preview.scene is not scene:
+                    raise StudioError('編集する3D表示が切り替わりました')
+            except (StudioError, OSError, ValueError, TypeError, KeyError) as exc:
+                messagebox.showerror('細部編集', str(exc), parent=dialog)
+                return
+            if not self._confirm_replace_failed_generation():
+                return
+            op = operation.get()
+            selected_material = None if op == 'carve' else material.get()
+            dialog.destroy()
+
+            def work():
+                return edit_detail(original, original_scene, scope, op, selected_material,
+                                   lambda d: run_bridge(engine, d))
+
+            def done(result):
+                unchanged()
+                revised, after, delta = result
+                self.failed_generation = None
+                if candidate is None:
+                    self.pending_revision = dict(kind='revision', design=revised, scene=after,
+                        delta=delta, parentId=head_id, expectedHead=head_id,
+                        parentGeometrySha256=original_scene['geometrySha256'], engineSha=engine_sha,
+                        provider='OFFLINE_DETAIL_EDIT', model='', savedDraftPaths=[], editScope=scope)
+                else:
+                    candidate['previousDraft'] = dict(design=original, scene=original_scene,
+                        provider=candidate['provider'], model=candidate['model'],
+                        editScope=copy.deepcopy(candidate.get('editScope')))
+                    candidate.update(design=revised, scene=after, delta=delta, editScope=scope,
+                                     provider='OFFLINE_DETAIL_EDIT', model='')
+                self._generic_prepared_request = None
+                self.edit_scope = copy.deepcopy(scope)
+                self._update_edit_scope_label()
+                self.view_mode.set('修正案（未承認）')
+                self._refresh_view(preserve_camera=True)
+                self._refresh_buttons()
+                n = delta['counts']
+                self.caption.set(f'細部編集案 | 追加{n["added"]} / 削除{n["removed"]} / 交換{n["replaced"]} | 未承認')
+                self.status.set('全セルを固定B143で照合しました。範囲外の変更なし。AI推論・保存・施工なし。')
+
+            self._start('細部編集を固定B143で検証中', work, done)
+
+        buttons = ttk.Frame(panel)
+        buttons.pack(fill='x')
+        ttk.Button(buttons, text='キャンセル', command=dialog.destroy).pack(side='right')
+        ttk.Button(buttons, text='未承認プレビューを作成', command=apply).pack(side='right', padx=(0, 6))
+
     def compose_source(self):
         """Create an unapproved union of the displayed work and another SOURCE."""
         if self.busy or self.manager.active_sha != V11_ENGINE_SHA or self.manager.active_path is None:
@@ -2301,7 +2435,7 @@ class Studio(tk.Tk):
     @staticmethod
     def _is_generic_new_draft(candidate):
         return (isinstance(candidate, dict) and candidate.get('kind') == 'new'
-                and candidate.get('provider') in ('GENERIC_OWNED_REVIEW', 'OFFLINE_COMPOSITION'))
+                and candidate.get('provider') in ('GENERIC_OWNED_REVIEW', 'OFFLINE_COMPOSITION', 'OFFLINE_DETAIL_EDIT'))
 
     def _check_generic_draft_base(self, candidate, engine_sha, prepared=None):
         if (not self._is_generic_new_draft(candidate) or self.pending_revision is not candidate
@@ -3159,7 +3293,7 @@ class Studio(tk.Tk):
             delta = None
             commit_options = ({'expected_head_id': expected_head_id}
                               if expected_head_id is not ... else {})
-            if provider in ('GENERIC_OWNED_REVIEW', 'OFFLINE_COMPOSITION'):
+            if provider in ('GENERIC_OWNED_REVIEW', 'OFFLINE_COMPOSITION', 'OFFLINE_DETAIL_EDIT'):
                 commit_options['authoring_mode'] = GENERIC_AUTHORING_MODE
             snapshot = self.history.commit(design, scene, engine_commit=self.manager.active_sha,
                                            operation='new', **commit_options)
@@ -3707,6 +3841,7 @@ class Studio(tk.Tk):
             'draftKind': draft.get('kind', 'new'),
             'origin': ('revision' if draft.get('kind') == 'revision' else
                        'v11-external' if draft.get('provider') == 'V11_EXTERNAL_SOURCE' else
+                       'offline-detail-edit' if draft.get('provider') == 'OFFLINE_DETAIL_EDIT' else
                        'offline-composition' if draft.get('provider') == 'OFFLINE_COMPOSITION' else
                        'offline-sample' if draft.get('provider') == 'OFFLINE_SAMPLE' else 'new-ai'),
             'engineSha': draft['engineSha'],
