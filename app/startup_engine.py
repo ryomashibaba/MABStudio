@@ -6,12 +6,12 @@ updates Studio's executable, loads a model, or modifies project data.
 """
 from __future__ import annotations
 
-from app.core import BASELINE_SHA, PROJECT_ENGINE_SHAS, StudioError, run_bridge
+from app.core import V11_ENGINE_SHA, PROJECT_ENGINE_SHAS, StudioError, run_bridge
 from app.project_io import read_unapproved_draft
 
-# No newer compiler has been designated for automatic activation in this build.
-# A later verified Studio release can select a newer reviewed target here.
-REVIEWED_STARTUP_TARGET = BASELINE_SHA
+# The bundled reviewed V11 compiler is byte-identical to the generic owner.
+# Its activation still requires the existing compatibility and draft checks.
+REVIEWED_STARTUP_TARGET = V11_ENGINE_SHA
 
 
 def startup_engine(manager, history, *, reviewed_target=REVIEWED_STARTUP_TARGET):
