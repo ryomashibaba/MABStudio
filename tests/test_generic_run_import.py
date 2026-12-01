@@ -112,6 +112,50 @@ class GenericRunImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'creation report mode'):
             self.read()
 
+    def test_original_metadata_contract(self):
+        for explanation, assumptions in [
+                (False, []), ('ab', []), ('x'*801, []), ('valid', {}),
+                ('valid', [False]), ('valid', ['x'*251]), ('valid', ['']*13),
+                ('invalid\x00', []), ('valid', ['🚀'*126])]:
+            with self.subTest(explanation=repr(explanation)[:20], assumptions=repr(assumptions)[:20]):
+                self.write('MODEL_RESPONSE_ORIGINAL.txt', dict(design=self.design,
+                           explanation=explanation, assumptions=assumptions))
+                with self.assertRaisesRegex(ValueError, 'metadata'):
+                    self.read()
+        self.write('MODEL_RESPONSE_ORIGINAL.txt', dict(design=self.design,
+                   explanation='日本語🚀', assumptions=['🚀'*125, '']))
+        self.assertEqual(self.read()['design'], self.design)
+
+    def test_raw_number_and_boolean_identity(self):
+        raw = dict(self.design, bounds=dict(self.design['bounds'], width=24.0))
+        self.write('MODEL_RESPONSE_ORIGINAL.txt', dict(design=raw, explanation='valid', assumptions=[]))
+        self.assertEqual(self.read()['design'], self.design)
+        # Python considers True == 1; JavaScript and B143 do not.
+        self.design['flag'] = 1
+        self.write('B143_SOURCE_REVIEW_ONLY.json', self.design)
+        self.write('MODEL_RESPONSE_ORIGINAL.txt', dict(design=dict(self.design, flag=True),
+                   explanation='valid', assumptions=[]))
+        with self.assertRaisesRegex(ValueError, 'original/source'):
+            self.read()
+
+    def test_original_order_mismatch(self):
+        raw = dict(reversed(list(self.design.items())))
+        self.write('MODEL_RESPONSE_ORIGINAL.txt', dict(design=raw, explanation='valid', assumptions=[]))
+        with self.assertRaisesRegex(ValueError, 'original/source'):
+            self.read()
+
+    def test_unbound_head_must_be_sha(self):
+        for head in (None, 'c'*39, 'not-a-head'):
+            self.write(RECEIPT_NAME, dict(self.receipt, headSha=head))
+            with self.assertRaisesRegex(ValueError, 'HEAD mismatch'):
+                self.read()
+
+    def test_creation_rejects_stale_revision_identity(self):
+        for field in ('previousSourceSha256','previousGeometrySha256'):
+            self.write(RECEIPT_NAME, dict(self.receipt, **{field:'a'*64}))
+            with self.assertRaisesRegex(ValueError, 'revision identity'):
+                self.read()
+
     def test_changed_during_compile(self):
         def compile_changed(_):
             self.write('RUN_REPORT.json', dict(self.report, extra='changed'))
