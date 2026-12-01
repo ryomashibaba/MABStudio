@@ -107,7 +107,7 @@ def save_unapproved_draft(filename, design, metadata, source_sha: str,
     dest.parent.mkdir(parents=True, exist_ok=True)
     created = False
     try:
-        with dest.open('x', encoding='utf-8') as handle:
+        with dest.open('x', encoding='utf-8', newline='\n') as handle:
             created = True
             handle.write(encoded)
             handle.flush()
