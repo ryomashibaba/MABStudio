@@ -46,6 +46,7 @@ from app.revisions import (GENERIC_AUTHORING_MODE, RevisionStore, compare_scenes
                            describe_design_changes, normalize_edit_scope,
                            assert_changes_within_scope)
 from app.terrain import inspect_mcworld, read_mcworld_terrain, create_overlay_scene
+from app.terrain_context import add_terrain_context
 
 
 class Studio(tk.Tk):
@@ -597,6 +598,11 @@ class Studio(tk.Tk):
         self.generic_prepare_btn = ttk.Button(self._creation_actions,
             text='汎用設計を準備（XYZ指定・推論なし）', command=self.prepare_generic_design)
         self.generic_prepare_btn.pack(fill='x', pady=(0, 3))
+        self.generic_terrain_enabled = tk.BooleanVar(value=False)
+        self.generic_terrain_box = ttk.Checkbutton(self._creation_actions,
+            text='読取済み地形を汎用AIに渡す（任意）',
+            variable=self.generic_terrain_enabled)
+        self.generic_terrain_box.pack(anchor='w', pady=(0, 3))
         self.generic_accept_btn = ttk.Button(self._creation_actions,
             text='準備した汎用結果を読み込む', command=self.accept_prepared_generic,
             state='disabled')
@@ -1332,6 +1338,8 @@ class Studio(tk.Tk):
                   '修正案を取り消す' if can_undo_revision else '前に戻す'))
         if hasattr(self, 'generic_prepare_btn'):
             self.generic_prepare_btn.configure(state='normal' if ready and self.manager.active_path else 'disabled')
+        if hasattr(self, 'generic_terrain_box'):
+            self.generic_terrain_box.configure(state='disabled' if self.busy else 'normal')
         can_import_draft_result = (not self.busy and self._is_generic_new_draft(self.pending_revision)
             and bool((getattr(self, '_generic_prepared_request', None) or {}).get('studioDraftRevision')))
         if hasattr(self, 'generic_accept_btn'):
@@ -2094,6 +2102,13 @@ class Studio(tk.Tk):
                 or candidate['scene']['geometrySha256'] != prepared.get('previousGeometrySha256')):
             raise StudioError('準備した修正要求と現在の未承認案が一致しません')
 
+    def _check_generic_terrain_context(self, prepared):
+        if 'studioTerrainAnchor' not in prepared:
+            return
+        if (self.terrain is None or self._coords() != tuple(prepared['studioTerrainAnchor'])
+                or self.terrain.get('archiveSha256') != prepared.get('studioTerrainArchiveSha256')):
+            raise StudioError('地形付き要求の位置または読取ワールドが変わりました。元の地形と位置に戻してください。')
+
     def execute_approved_generic(self, *, approved_environ, approved_request_sha):
         """UI-thread entry for an actual PRIVATE approval provider.
 
@@ -2111,6 +2126,7 @@ class Studio(tk.Tk):
                 or current.get('studioExecutionAttempted')):
             return False
         try:
+            self._check_generic_terrain_context(current)
             engine, engine_sha = self.manager.active_path, self.manager.active_sha
             if engine is None or engine_sha != V11_ENGINE_SHA:
                 raise StudioError('審査済みV11 B143が必要です')
@@ -2227,6 +2243,7 @@ class Studio(tk.Tk):
         try:
             if not prepared or Path(prepared['outDir']).resolve() != Path(directory).resolve():
                 raise StudioError('現在準備した汎用修正の完了レシートだけを読み込めます')
+            self._check_generic_terrain_context(prepared)
             self._check_generic_draft_base(candidate, engine_sha, prepared)
             original = copy.deepcopy(candidate['design'])
             original_scene = copy.deepcopy(candidate['scene'])
@@ -2254,6 +2271,7 @@ class Studio(tk.Tk):
             return result
 
         def done(result):
+            self._check_generic_terrain_context(prepared)
             self._check_generic_draft_base(candidate, engine_sha, prepared)
             if (candidate['design'] != original or
                     getattr(self, '_generic_prepared_request', None) != prepared):
@@ -2299,6 +2317,11 @@ class Studio(tk.Tk):
         prepared = copy.deepcopy(getattr(self, '_generic_prepared_request', None))
         binding = {}
         if prepared and Path(prepared['outDir']).resolve() == Path(directory).resolve():
+            try:
+                self._check_generic_terrain_context(prepared)
+            except (StudioError, OSError, ValueError, TypeError) as exc:
+                messagebox.showwarning('地形付き要求', str(exc))
+                return False
             if prepared.get('studioDraftRevision'):
                 messagebox.showwarning('未承認案の保護', '準備した未承認の修正元を開いてから読み込んでください。')
                 return False
@@ -2342,6 +2365,7 @@ class Studio(tk.Tk):
             if self.manager.active_sha != engine_sha:
                 raise StudioError('B143が受入中に変わりました。汎用生成案は破棄しました')
             if binding:
+                self._check_generic_terrain_context(prepared)
                 current = self.history.head()
                 if (getattr(self, '_generic_prepared_request', None) != prepared or
                         (current['revisionId'] if current else None) != prepared['studioExpectedHead'] or
@@ -2526,6 +2550,18 @@ class Studio(tk.Tk):
         except (TypeError, ValueError):
             messagebox.showwarning('XYZ入力', '8以上の整数を3つ入力してください。')
             return
+        terrain_metadata = {}
+        if self.generic_terrain_enabled.get():
+            try:
+                if self.terrain is None:
+                    raise StudioError('先に.mcworldの地形を読み取ってください。')
+                anchor = self._coords()
+                prompt = add_terrain_context(prompt, self.terrain, anchor)
+                terrain_metadata = dict(studioTerrainAnchor=list(anchor),
+                    studioTerrainArchiveSha256=self.terrain.get('archiveSha256'))
+            except (StudioError, OSError, ValueError, TypeError) as exc:
+                messagebox.showwarning('地形付き汎用生成', str(exc), parent=self)
+                return
         def work():
             options = {}
             if previous is not None:
@@ -2545,6 +2581,8 @@ class Studio(tk.Tk):
             if ((current_head['revisionId'] if current_head else None) != expected_head or
                     (current_head.get('snapshotSha256') if current_head else None) != expected_snapshot):
                 raise StudioError('準備中に承認済み履歴が変わりました。実行しないでください。')
+            prepared.update(terrain_metadata)
+            self._check_generic_terrain_context(prepared)
             prepared['studioExpectedHead'] = expected_head
             prepared['studioExpectedHeadSnapshotSha256'] = expected_snapshot
             if draft:
@@ -2570,7 +2608,8 @@ class Studio(tk.Tk):
             self._generic_prepared_request = prepared
             self._refresh_buttons()
             cap = prepared['effectiveBoundsLimit']
-            self.status.set(f'汎用要求準備完了（POST 0）: XYZ {cap["width"]}, {cap["height"]}, {cap["depth"]}。実行には新しい承認が必要です。')
+            terrain_note = ' / 読取地形付き' if terrain_metadata else ''
+            self.status.set(f'汎用要求準備完了（POST 0）: XYZ {cap["width"]}, {cap["height"]}, {cap["depth"]}{terrain_note}。実行には新しい承認が必要です。')
             messagebox.showinfo('汎用要求を準備しました',
                 'モデルへの送信はしていません。\n現在は汎用実行の承認接続待ちです。\n\n'
                 '成果予定フォルダ: ' + prepared['outDir'] + '\n'
