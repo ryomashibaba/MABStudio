@@ -33,7 +33,8 @@ from app.v11_watch import (newest_v11_ready_source, newest_v11_ready_run,
 from app.v11_versions import V11Versions, latest_v11_commit
 from app.v11_run_import import read_run as read_v11_run
 from app.generic_run_import import read_generic_run, RECEIPT_NAME as GENERIC_RECEIPT_NAME
-from app.generic_generation import normalize_xyz, prepare_generic, run_prepared_generic
+from app.generic_generation import (normalize_xyz, prepare_generic, run_prepared_generic,
+                                    format_generic_brief, validate_generic_brief)
 from app.v11_studio_generation import (MODEL as V11_STUDIO_MODEL,
                                        V11GenerationError,
                                        run_new_generation as run_v11_studio_generation)
@@ -593,15 +594,15 @@ class Studio(tk.Tk):
         self._model_summary = ttk.Label(left, textvariable=self.model, style='Muted.TLabel')
         self._model_summary.pack(anchor='w', pady=(0, 7))
 
-        ttk.Label(left, text='建築アシスタント', style='Section.TLabel').pack(anchor='w')
+        ttk.Label(left, text='作品アシスタント', style='Section.TLabel').pack(anchor='w')
         self.prompt_context_label = ttk.Label(
-            left, text='新規設計：日本語で建築を指示',
+            left, text='日本語で建築・地形・宇宙船・生物など、自由に指示できます。',
             style='Muted.TLabel', wraplength=320)
         self.prompt_context_label.pack(anchor='w', pady=(2, 6))
         self.prompt_mode = tk.StringVar(value='new')
         mode_row = ttk.Frame(left, style='Panel.TFrame')
         mode_row.pack(fill='x', pady=(0, 5))
-        ttk.Radiobutton(mode_row, text='新しい建築', value='new',
+        ttk.Radiobutton(mode_row, text='新しい作品', value='new',
                         variable=self.prompt_mode).pack(side='left')
         ttk.Radiobutton(mode_row, text='表示中を修正', value='revise',
                         variable=self.prompt_mode).pack(side='left', padx=(10, 0))
@@ -611,12 +612,13 @@ class Studio(tk.Tk):
                               highlightbackground=c['line'], highlightcolor=c['accent'],
                               highlightthickness=1, undo=True)
         self.prompt.pack(fill='x', expand=False, pady=(0, 6))
-        self.generate_btn = ttk.Button(self._creation_actions, text='新しい建築を設計',
-                                       command=self.generate, style='Primary.TButton')
-        self.generate_btn.pack(fill='x', pady=(0, 3))
         self.generic_prepare_btn = ttk.Button(self._creation_actions,
-            text='汎用設計を準備（XYZ指定・推論なし）', command=self.prepare_generic_design)
+            text='新しい作品を準備（XYZ指定）', command=self.prepare_generic_design,
+            style='Primary.TButton')
         self.generic_prepare_btn.pack(fill='x', pady=(0, 3))
+        self.generate_btn = ttk.Button(self._creation_actions, text='建築専用の新規設計（従来版）',
+                                       command=self.generate)
+        self.generate_btn.pack(fill='x', pady=(0, 3))
         self.generic_terrain_enabled = tk.BooleanVar(value=False)
         self.generic_terrain_box = ttk.Checkbutton(self._creation_actions,
             text='読取済み地形を汎用AIに渡す（任意）',
@@ -627,7 +629,7 @@ class Studio(tk.Tk):
             state='disabled')
         self.generic_accept_btn.pack(fill='x', pady=(0, 3))
         self._creation_note = ttk.Label(self._creation_actions,
-                  text='生成ボタンでローカルAIへ1回送信します。結果は未承認案として表示し、保存は別操作です。',
+                  text='汎用作品は要求を準備し、承認接続後に1回実行します。準備だけでは推論しません。従来の建築専用経路も利用できます。',
                   style='Muted.TLabel', wraplength=320)
         self._creation_note.pack(anchor='w', pady=(0, 5))
         self.repair_generation_btn = ttk.Button(
@@ -927,7 +929,7 @@ class Studio(tk.Tk):
         if self.prompt_mode.get() == 'revise':
             self.revise_btn.invoke()
         else:
-            self.generate_btn.invoke()
+            self.generic_prepare_btn.invoke()
         return 'break'
 
     def _toggle_model_controls(self):
@@ -1373,7 +1375,7 @@ class Studio(tk.Tk):
             text=('修正前の案に戻す' if can_undo_draft else
                   '修正案を取り消す' if can_undo_revision else '前に戻す'))
         if hasattr(self, 'generic_prepare_btn'):
-            self.generic_prepare_btn.configure(state='normal' if ready and self.manager.active_path else 'disabled')
+            self.generic_prepare_btn.configure(state='normal' if ready and self.manager.active_path and self.manager.active_sha == V11_ENGINE_SHA else 'disabled')
         if hasattr(self, 'generic_terrain_box'):
             self.generic_terrain_box.configure(state='disabled' if self.busy else 'normal')
         can_import_draft_result = (not self.busy and self._is_generic_new_draft(self.pending_revision)
@@ -2870,14 +2872,16 @@ class Studio(tk.Tk):
         if self.llm_provider.get() != 'Ollama' or model != V11_STUDIO_MODEL:
             messagebox.showwarning('汎用モデル', '現在の汎用実行候補はOllamaのqwen3:14bに対応しています。')
             return
-        if not prompt:
-            messagebox.showwarning('入力不足', '修正指示または作りたいものを入力してください。')
+        try:
+            prompt = format_generic_brief(prompt, revision=revision)
+        except ValueError as exc:
+            messagebox.showwarning('入力内容', str(exc), parent=self)
             return
         previous = None
         scope = None
         engine = self.manager.active_path
         engine_sha = self.manager.active_sha
-        initial = '128,96,128'
+        initial = getattr(self, '_last_generic_xyz', '128,96,128')
         try:
             saved_head = self.history.head()
             expected_head = saved_head['revisionId'] if saved_head else None
@@ -2919,14 +2923,14 @@ class Studio(tk.Tk):
                 messagebox.showerror('汎用修正元', str(exc))
                 return
         text = simpledialog.askstring('XYZ上限',
-            'X（幅）, Y（高さ）, Z（奥行）の上限を入力してください。\n現在の実装上限: 128, 96, 128',
+            'X（幅）, Y（高さ）, Z（奥行）の上限を入力してください。\n現在の実装上限: 128, 96, 128（超える指定は実効上限に制限）\n総体積500,000・実セル160,000以内。上限は作品の確定サイズではありません。',
             initialvalue=initial, parent=self)
         if text is None:
             return
         try:
             bounds = normalize_xyz(*text.split(','))
         except (TypeError, ValueError):
-            messagebox.showwarning('XYZ入力', '8以上の整数を3つ入力してください。')
+            messagebox.showwarning('XYZ入力', '8〜9007199254740991の整数を3つ入力してください。')
             return
         terrain_metadata = {}
         if self.generic_terrain_enabled.get():
@@ -2940,6 +2944,13 @@ class Studio(tk.Tk):
             except (StudioError, OSError, ValueError, TypeError) as exc:
                 messagebox.showwarning('地形付き汎用生成', str(exc), parent=self)
                 return
+        try:
+            validate_generic_brief(prompt)
+        except ValueError as exc:
+            messagebox.showwarning('入力内容', str(exc), parent=self)
+            return
+        if not revision:
+            self._last_generic_xyz = ','.join(str(bounds[k]) for k in ('width', 'height', 'depth'))
         def work():
             options = {}
             if previous is not None:
@@ -2996,104 +3007,30 @@ class Studio(tk.Tk):
         self._start('汎用要求を準備中（推論なし）', work, done)
 
     def generate(self):
+        """Explicit legacy architecture action, not the default generic route."""
+        if self.busy:
+            return
         if self.pending_revision is not None:
             messagebox.showwarning('未承認の修正案', '先に修正案を承認または却下してください。')
             return
-        prompt=self.prompt.get('1.0','end').strip()
-        provider=self.llm_provider.get()
-        model=self.model.get().strip()
-        engine=self.manager.active_path
-        if not engine:
-            messagebox.showwarning('未導入','MAB B143エンジンを導入してください。')
+        if self.prompt_mode.get() != 'new':
+            messagebox.showinfo('新規設計', '建築専用の新規設計は「新しい作品」を選んでください。修正は修正ボタンを使ってください。')
+            return
+        prompt = self.prompt.get('1.0', 'end').strip()
+        provider = self.llm_provider.get()
+        model = self.model.get().strip()
+        if not self.manager.active_path:
+            messagebox.showwarning('未導入', 'MAB B143エンジンを導入してください。')
             return
         if not prompt or not model:
-            messagebox.showwarning('入力不足','日本語指示とローカルLLMモデルを選んでください。')
+            messagebox.showwarning('入力不足', '日本語指示とローカルLLMモデルを選んでください。')
             return
-        if self.prompt_mode.get() == 'new':
-            if provider != 'Ollama' or model != V11_STUDIO_MODEL:
-                messagebox.showwarning(
-                    'V11新規生成のモデル設定',
-                    '新しい建築はV11の承認・監視付き入口を使います。'
-                    'Ollama / qwen3:14b を選択してください。')
-                return
-            self._generate_v11_studio_new(prompt, model)
+        if provider != 'Ollama' or model != V11_STUDIO_MODEL:
+            messagebox.showwarning('V11新規生成のモデル設定',
+                '建築専用の新規設計はV11の承認・監視付き入口を使います。'
+                'Ollama / qwen3:14b を選択してください。')
             return
-        if self._generic_saved_revision_unavailable():
-            return
-        self._remember_model_choice()
-        try:
-            existing = self.history.head()
-            expected_head_id = existing['revisionId'] if existing else None
-        except (StudioError, OSError, ValueError) as exc:
-            messagebox.showerror('建築履歴の保護', '現在の保存履歴を確認できないため生成を開始しません: '+str(exc))
-            return
-        # A failed model connection or cancelled replacement must not erase
-        # an already expensive B143-rejected candidate awaiting explicit repair.
-        if not self._confirm_replace_failed_generation():
-            return
-        cancel_event = threading.Event()
-        def work():
-            # An installed-but-idle Ollama model would otherwise auto-load here.
-            # Only the user's already loaded, exact selection may be used.
-            model_status = verify_loaded_model(provider, model)
-            # The picker may hold a catalog key, but the LM Studio request must
-            # use the one exact already-loaded instance, not a JIT-loadable key.
-            inference_model = model_status['inferenceModel']
-            # One user action permits one model inference, not a hidden retry.
-            design = ask_llm(provider, inference_model, prompt,
-                             on_progress=lambda message: self.pending_events.put(
-                                 ('progress', 'LOCAL_LLM', message, None, True, cancel_event)),
-                             cancel_event=cancel_event)
-            if cancel_event.is_set():
-                raise ModelCancelled('生成をキャンセルしました。回答を破棄しました。')
-            try:
-                design, scene, note = self._compile_new_model_draft(engine, design)
-            except StudioError as exc:
-                if 'B143_' not in str(exc):
-                    raise  # Do not disguise engine or safety failures as AI defects.
-                error = str(exc)
-                if not self.auto_repair_invalid_generation:
-                    return 'invalid', design, error, ''
-                # Sequential, bounded second request, explicitly disclosed in
-                # the UI. No change to B143, SOURCE, history or Minecraft.
-                self.pending_events.put((
-                    'progress', 'LOCAL_LLM',
-                    '最初の案がSOURCE不合格。AIが元の案を1回だけ自動修正中…',
-                    None, True, cancel_event))
-                try:
-                    corrected = ask_llm(
-                        provider, inference_model, prompt,
-                        error=error, previous_design=design,
-                        on_progress=lambda message: self.pending_events.put(
-                            ('progress', 'LOCAL_LLM', message, None, True, cancel_event)),
-                        cancel_event=cancel_event)
-                except ModelCancelled:
-                    raise
-                except StudioError as retry_exc:
-                    # Preserve the original rejected proposal for a future
-                    # explicit repair, not a silent discard or false success.
-                    return ('invalid', design,
-                            error + ' / 自動修正は完了しませんでした: ' + str(retry_exc)[:220], '')
-                if cancel_event.is_set():
-                    raise ModelCancelled('修正をキャンセルしました。回答を破棄しました。')
-                try:
-                    corrected, corrected_scene, note = self._compile_new_model_draft(engine, corrected)
-                except StudioError as retry_exc:
-                    if 'B143_' not in str(retry_exc):
-                        raise
-                    return 'invalid', corrected, str(retry_exc), ''
-                return 'valid', corrected, corrected_scene, note
-            return 'valid', design, scene, note
-        def done(res):
-            state, design, result, note = res
-            if state == 'invalid':
-                self._hold_failed_generation(design, result, prompt, provider, model,
-                                             expected_head_id)
-            else:
-                self._hold_generated_candidate(design, result, provider, model,
-                                               expected_head_id, source_note=note)
-        self._start('ローカルAIで設計・必要なら1回修正・MAB SOURCE検証中',work,done,
-                    cancel_event=cancel_event)
+        self._generate_v11_studio_new(prompt, model)
 
     def _generate_v11_studio_new(self, prompt, model):
         """Route every Studio new-building action through the pinned V11 owner.
