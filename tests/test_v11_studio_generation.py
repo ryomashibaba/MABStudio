@@ -72,6 +72,7 @@ def test_studio_new_action_routes_to_v11_without_legacy_llm(monkeypatch):
     import app.main as main
 
     studio = object.__new__(main.Studio)
+    studio.busy = False
     studio.pending_revision = None
     studio.prompt = SimpleNamespace(get=lambda *_args: '日本語の建築依頼です。')
     studio.prompt_mode = SimpleNamespace(get=lambda: 'new')
