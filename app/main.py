@@ -26,7 +26,7 @@ from app.model_catalog import read_model_catalog, describe_model
 from app.model_advisor import (GIB, compare_models, default_installed_model,
                                hardware_text, inspect_hardware)
 from app.project_io import (export_verified_source, save_unapproved_draft,
-                            read_unapproved_draft)
+                            read_unapproved_draft, restore_previous_draft)
 from app.v11_source_import import read_external_b143_source
 from app.v11_watch import (newest_v11_ready_source, newest_v11_ready_run,
                            sync_v11_github_ready_source)
@@ -385,7 +385,7 @@ class Studio(tk.Tk):
                                         text='軽量3Dに切替' if isinstance(self.preview, NativeVoxelPreview) else '高精細3D（アプリ内）')
 
     def toggle_edit_scope_pick(self):
-        if self.busy or not self.preview.scene:
+        if self.busy or self._revision_scope_locked() or not self.preview.scene:
             return
         if not isinstance(self.preview, NativeVoxelPreview):
             if not native_dependencies_available():
@@ -406,6 +406,8 @@ class Studio(tk.Tk):
                         '修正対象の選択を終了しました。')
 
     def _on_edit_cell_picked(self, cell):
+        if self.busy or self._revision_scope_locked():
+            return
         radius = self._read_edit_scope_radius()
         center = [int(value) for value in cell]
         self.edit_scope = {'selected': center, 'radius': radius,
@@ -434,6 +436,10 @@ class Studio(tk.Tk):
         return value
 
     def _update_edit_scope_radius(self):
+        if self.busy or self._revision_scope_locked():
+            scope = self.edit_scope
+            self.edit_scope_radius.set(str(scope['radius']) if scope else '2')
+            return
         radius = self._read_edit_scope_radius()
         if self.edit_scope is not None:
             center = self.edit_scope['selected']
@@ -446,6 +452,9 @@ class Studio(tk.Tk):
                 self.preview.set_edit_scope(self.edit_scope)
             self._update_edit_scope_label()
 
+    def _revision_scope_locked(self):
+        return (self.pending_revision or {}).get('kind') == 'revision'
+
     def _update_edit_scope_label(self):
         if self.edit_scope is None:
             self.edit_scope_label.configure(text='対象未選択')
@@ -453,10 +462,12 @@ class Studio(tk.Tk):
         else:
             x, y, z = self.edit_scope['selected']
             self.edit_scope_label.configure(text=f'セル {x}, {y}, {z} ±{self.edit_scope["radius"]}')
-            self.clear_edit_scope_btn.configure(state='normal')
+            self.clear_edit_scope_btn.configure(state='disabled' if self.busy or self._revision_scope_locked() else 'normal')
         self._refresh_detail_edit_button()
 
     def clear_edit_scope(self):
+        if self.busy or self._revision_scope_locked():
+            return
         self.edit_scope = None
         if self.pending_revision is not None:
             self.pending_revision['editScope'] = None
@@ -1117,9 +1128,16 @@ class Studio(tk.Tk):
                         before['geometrySha256'] != head['geometrySha256']):
                     raise StudioError('修正元を再現できません。復元をHOLDしました')
                 assert_changes_within_scope(before, scene, metadata.get('editScope'))
-            return design, metadata, scene, head
+            previous = restore_previous_draft(metadata, lambda d: run_bridge(engine, d))
+            return design, metadata, scene, head, previous
         def done(result):
-            design, metadata, scene, head = result
+            design, metadata, scene, head, previous = result
+            current = self.history.head()
+            if (self.manager.active_path != engine or self.manager.active_sha != engine_sha
+                    or self.pending_revision is not None
+                    or (current['revisionId'] if current else None) != metadata['expectedHead']
+                    or (current.get('snapshotSha256') if current else None) != metadata['expectedHeadSnapshotSha256']):
+                raise StudioError('復元中に履歴またはエンジンが変わりました。未承認案は復元しません')
             kind = metadata['draftKind']
             candidate = {
                 'kind': kind, 'design': design, 'scene': scene,
@@ -1134,6 +1152,10 @@ class Studio(tk.Tk):
             if kind == 'revision':
                 candidate['parentId'] = metadata['parentId']
                 candidate['parentGeometrySha256'] = metadata['parentGeometrySha256']
+            if previous is not None:
+                candidate['previousDraft'] = previous
+                candidate['delta'] = compare_scenes(previous['scene'], scene)
+            self._generic_prepared_request = None
             self.failed_generation = None
             self.pending_revision = candidate
             self.edit_scope = copy.deepcopy(candidate['editScope'])
@@ -1378,9 +1400,11 @@ class Studio(tk.Tk):
         self.export_draft_btn.configure(state='normal' if not self.busy and self.pending_revision
                                         and self.manager.active_path else 'disabled')
         self.compare_draft_btn.configure(state='normal' if not self.busy and self.pending_revision else 'disabled')
-        self.edit_scope_btn.configure(state='normal' if not self.busy and self.preview.scene else 'disabled')
+        scope_editable = not self.busy and not self._revision_scope_locked()
+        self.edit_scope_btn.configure(state='normal' if scope_editable and self.preview.scene else 'disabled')
+        self.clear_edit_scope_btn.configure(state='normal' if scope_editable and self.edit_scope is not None else 'disabled')
         self._refresh_detail_edit_button()
-        self.edit_scope_radius_box.configure(state='normal' if self.preview.scene else 'disabled')
+        self.edit_scope_radius_box.configure(state='normal' if scope_editable and self.preview.scene else 'disabled')
         if self.pending_revision is not None:
             saved_current = (self.pending_revision.get('savedDraftSourceSha')
                              == (self.pending_revision.get('scene') or {}).get('sourceSha256'))
@@ -3567,8 +3591,7 @@ class Studio(tk.Tk):
             self._update_edit_scope_label()
             del candidate['previousDraft']  # One step back; no hidden redo chain.
             candidate['delta'] = None
-            if self._is_generic_new_draft(candidate):
-                self._generic_prepared_request = None
+            self._generic_prepared_request = None
             self.view_mode.set('修正案（未承認）')
             self._refresh_view()
             self._refresh_buttons()
@@ -3821,7 +3844,7 @@ class Studio(tk.Tk):
         if draft is None or self.busy:
             return
         engine = self.manager.active_path
-        if engine is None or self.manager.active_sha not in PROJECT_ENGINE_SHAS:
+        if engine is None or self.manager.active_sha not in PROJECT_ENGINE_SHAS or self.manager.active_sha != draft['engineSha']:
             messagebox.showwarning('固定B143未導入', '固定B143が一致しないため未承認案を保存できません。')
             return
         try:
@@ -3855,6 +3878,14 @@ class Studio(tk.Tk):
         if draft.get('kind') == 'revision':
             metadata['parentId'] = draft.get('parentId')
             metadata['parentGeometrySha256'] = draft.get('parentGeometrySha256')
+        elif draft.get('previousDraft') is not None:
+            previous = draft['previousDraft']
+            metadata['previousDraft'] = dict(
+                design=copy.deepcopy(previous['design']),
+                sourceSha256=previous['scene']['sourceSha256'],
+                geometrySha256=previous['scene']['geometrySha256'],
+                provider=previous['provider'], model=previous['model'],
+                editScope=copy.deepcopy(previous.get('editScope')))
         design = json.loads(json.dumps(draft['design'], ensure_ascii=False))
         source_sha = draft['scene']['sourceSha256']
         geometry_sha = draft['scene']['geometrySha256']
