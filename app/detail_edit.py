@@ -3,6 +3,7 @@ from copy import deepcopy
 
 from app.core import StudioError
 from app.revisions import _cells, normalize_edit_scope, assert_changes_within_scope
+from app.source_compact import compact_elements
 
 MATERIALS = ('stone', 'concrete', 'metal', 'glass', 'wood', 'glow', 'accent')
 
@@ -83,11 +84,10 @@ def edit_detail(design, original, scope, operation, material, compile_design):
     if not expected or len(expected) > 160000:
         raise StudioError('編集後のセル数が固定B143の上限または下限を超えます')
     boxes = _boxes(changed) if operation == 'paint' else [[*lo, *hi]]
-    if len(design['elements']) + len(boxes) > 160:
-        raise StudioError('細部編集に必要な要素数が固定B143の上限を超えます。選択範囲を小さくしてください')
     revised = deepcopy(design)
     used = {e['id'] for e in revised['elements']}
     number = 0
+    additions = []
     for box in boxes:
         while f'detail_{number}' in used:
             number += 1
@@ -97,7 +97,10 @@ def edit_detail(design, original, scope, operation, material, compile_design):
                        origin=box[:3], size=[box[i+3]-box[i]+1 for i in range(3)])
         if operation != 'carve':
             element['material'] = material
-        revised['elements'].append(element)
+        additions.append(element)
+    revised['elements'].extend(compact_elements(additions))
+    if len(revised['elements']) > 160:
+        raise StudioError('細部編集に必要な要素数が固定B143の上限を超えます。選択範囲を小さくしてください')
     after = compile_design(revised)
     if _cells(after) != expected:
         raise StudioError('細部編集後のセル・材質が指定内容と一致しません')
