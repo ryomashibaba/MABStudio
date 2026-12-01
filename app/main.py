@@ -3593,6 +3593,7 @@ class Studio(tk.Tk):
             'draftKind': draft.get('kind', 'new'),
             'origin': ('revision' if draft.get('kind') == 'revision' else
                        'v11-external' if draft.get('provider') == 'V11_EXTERNAL_SOURCE' else
+                       'offline-composition' if draft.get('provider') == 'OFFLINE_COMPOSITION' else
                        'offline-sample' if draft.get('provider') == 'OFFLINE_SAMPLE' else 'new-ai'),
             'engineSha': draft['engineSha'],
             'expectedHead': draft.get('expectedHead'),
