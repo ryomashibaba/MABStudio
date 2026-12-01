@@ -31,7 +31,7 @@ from app.v11_watch import (newest_v11_ready_source, newest_v11_ready_run,
 from app.v11_versions import V11Versions, latest_v11_commit
 from app.v11_run_import import read_run as read_v11_run
 from app.generic_run_import import read_generic_run, RECEIPT_NAME as GENERIC_RECEIPT_NAME
-from app.generic_generation import normalize_xyz, prepare_generic
+from app.generic_generation import normalize_xyz, prepare_generic, run_prepared_generic
 from app.v11_studio_generation import (MODEL as V11_STUDIO_MODEL,
                                        V11GenerationError,
                                        run_new_generation as run_v11_studio_generation)
@@ -2093,6 +2093,102 @@ class Studio(tk.Tk):
                     (head.get('snapshotSha256') if head else None)
                 or candidate['scene']['geometrySha256'] != prepared.get('previousGeometrySha256')):
             raise StudioError('準備した修正要求と現在の未承認案が一致しません')
+
+    def execute_approved_generic(self, *, approved_environ, approved_request_sha):
+        """UI-thread entry for an actual PRIVATE approval provider.
+
+        Intentionally not exposed as a button until the existing Windows
+        approval provider is verified. No approval is generated here.
+        """
+        if self.busy or self._closed:
+            return False
+        current = getattr(self, '_generic_prepared_request', None)
+        if not isinstance(current, dict) or not isinstance(approved_environ, dict):
+            return False
+        if (not isinstance(approved_request_sha, str) or len(approved_request_sha) != 64
+                or any(c not in '0123456789abcdef' for c in approved_request_sha)
+                or approved_request_sha != current.get('requestSha256')
+                or current.get('studioExecutionAttempted')):
+            return False
+        try:
+            engine, engine_sha = self.manager.active_path, self.manager.active_sha
+            if engine is None or engine_sha != V11_ENGINE_SHA:
+                raise StudioError('審査済みV11 B143が必要です')
+            head = self.history.head()
+            if ((head['revisionId'] if head else None) != current['studioExpectedHead'] or
+                    (head.get('snapshotSha256') if head else None) !=
+                    current['studioExpectedHeadSnapshotSha256']):
+                raise StudioError('要求準備時から承認済み履歴が変わりました')
+            mode = current['mode']
+            if current.get('studioDraftRevision') is True:
+                self._check_generic_draft_base(self.pending_revision, engine_sha, current)
+                original = copy.deepcopy(self.pending_revision['design'])
+            elif self.pending_revision is not None:
+                raise StudioError('未承認案が表示されています')
+            elif mode == 'revision':
+                if (head is None or head.get('authoringMode') != GENERIC_AUTHORING_MODE
+                        or (self.current_snapshot or {}).get('revisionId') != head['revisionId']
+                        or current.get('studioParentId') != head['revisionId']
+                        or self.design != head['design'] or self.scene is None
+                        or self.scene['sourceSha256'] != current['previousSourceSha256']
+                        or self.scene['geometrySha256'] != current['previousGeometrySha256']
+                        or head['sourceSha256'] != current['previousSourceSha256']
+                        or head['geometrySha256'] != current['previousGeometrySha256']):
+                    raise StudioError('保存済み修正元が変わりました')
+                original = copy.deepcopy(head['design'])
+            elif mode == 'creation':
+                original = None
+            else:
+                raise StudioError('不明な汎用要求の種類')
+            out_dir = Path(current['outDir'])
+            if out_dir.exists() or out_dir.is_symlink():
+                raise StudioError('実行済みまたは使用中の要求です。再実行しません')
+            prepared = copy.deepcopy(current)
+            env = dict(approved_environ)
+        except (StudioError, OSError, ValueError, KeyError, TypeError) as exc:
+            self.status.set(str(exc))
+            return False
+
+        # Never expose the supplied PRIVATE environment in status, logs, or
+        # prepared request metadata. An attempted request is not reusable.
+        current['studioExecutionAttempted'] = True
+        prepared['studioExecutionAttempted'] = True
+
+        def work():
+            try:
+                if original is not None:
+                    checked = run_bridge(engine, original)
+                    if (checked['sourceSha256'] != prepared['previousSourceSha256'] or
+                            checked['geometrySha256'] != prepared['previousGeometrySha256']):
+                        raise StudioError('修正元SOURCEを再現できません')
+                return run_prepared_generic(node_exe=node_binary(), prepared=prepared,
+                    prompt=prepared['studioPrompt'], approved_environ=env,
+                    approved_request_sha=approved_request_sha)
+            except Exception:
+                # The owner may have started. Do not print PRIVATE exception
+                # payloads or retry after an ambiguous transport failure.
+                raise StudioError('汎用実行が完了しませんでした。既存ownerの診断を確認してください。自動再試行なし。') from None
+            finally:
+                env.clear()
+
+        def done(value):
+            receipt, directory = value
+            if getattr(self, '_generic_prepared_request', None) != prepared:
+                self.status.set('要求が切り替わりました。結果は自動受入しません。')
+                return
+            if directory is None or receipt.get('status') != 'SOURCE_READY_REVIEW_ONLY':
+                self.status.set('汎用実行はHOLDです。ownerの完了レシートを確認してください。自動再試行なし。')
+                return
+            if Path(directory).resolve() != out_dir.resolve():
+                raise StudioError('完了成果フォルダが要求と一致しません')
+            # _poll clears busy before this callback; the existing importer
+            # performs the full receipt, SOURCE, scope and history validation.
+            self.accept_prepared_generic()
+
+        # No UI cancellation/close once the owner starts; let its existing
+        # monitor settle and release resources before accepting a result.
+        self._start('承認済み汎用AIを1回実行中（owner完了待ち）', work, done)
+        return True
 
     def accept_prepared_generic(self):
         """Import the current request's settled receipt; never launch inference."""
