@@ -37,7 +37,7 @@ class StartupEngineTests(unittest.TestCase):
     def test_incompatible_project_keeps_current(self):
         self.history.head.return_value = dict(design={},revisionId='c'*32,snapshotSha256='d'*64,**self.scene)
         with patch('app.startup_engine.run_bridge',return_value=dict(self.scene,geometrySha256='e'*64)):
-            self.assertEqual(startup_engine(self.manager,self.history,reviewed_target=V11_ENGINE_SHA),'KEPT_CURRENT')
+            self.assertEqual(startup_engine(self.manager,self.history),'KEPT_CURRENT')
         self.manager.rollback.assert_not_called()
 
     def test_damaged_active_uses_existing_rollback(self):
@@ -58,6 +58,15 @@ class StartupEngineTests(unittest.TestCase):
         self.manager.active_sha = None
         self.assertEqual(startup_engine(self.manager,self.history),'INSTALLED')
         self.manager.install.assert_called_once()
+        self.assertEqual(self.manager.install.call_args.args[0],V11_ENGINE_SHA)
+
+    def test_default_target_upgrades_legacy_only_after_compatibility(self):
+        self.history.head.return_value = dict(design={'id':'legacy'},revisionId='c'*32,
+            snapshotSha256='d'*64,**self.scene)
+        with patch('app.startup_engine.run_bridge',return_value=self.scene) as compiler:
+            self.assertEqual(startup_engine(self.manager,self.history),'UPDATED')
+            compiler.assert_called_once_with(self.root/'target',{'id':'legacy'})
+        self.assertEqual(self.manager.install.call_args.args[0],V11_ENGINE_SHA)
 
     def test_saved_current_draft_prevents_incompatible_switch(self):
         folder=self.root/'unapproved-drafts'
@@ -67,7 +76,7 @@ class StartupEngineTests(unittest.TestCase):
         metadata=dict(expectedHead=None,expectedHeadSnapshotSha256=None,
                       engineSha=BASELINE_SHA,**self.scene)
         with patch('app.startup_engine.read_unapproved_draft',return_value=({},metadata)):
-            self.assertEqual(startup_engine(self.manager,self.history,reviewed_target=V11_ENGINE_SHA),'KEPT_CURRENT')
+            self.assertEqual(startup_engine(self.manager,self.history),'KEPT_CURRENT')
         self.assertEqual(path.read_text(encoding='utf-8'),'fixture')
 
     def test_unreviewed_target_not_executed(self):
