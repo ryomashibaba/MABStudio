@@ -123,6 +123,32 @@ def _runtime_environment(environ):
     ollama = Path(env['MAB_OLLAMA_EXE']).resolve(strict=True)
     if not repo.is_dir() or not binding.is_file() or not ollama.is_file() or repo in binding.parents:
         raise ValueError('Generic runtime paths invalid')
+    # Same direct executables and shared-lock checkout as the existing owner.
+    # Do not substitute the architecture PRIVATE binding for the generic one.
+    local = env.get('LOCALAPPDATA')
+    python_value = env.get('MAB_PYTHON_EXE') or (
+        str(Path(local) / 'Programs' / 'Python' / 'Python313' / 'python.exe') if local else '')
+    shared_values = [env[k] for k in ('MAB_SHAREDLOCK_REPO', 'MAB_STRATA_SHAREDLOCK_REPO')
+                     if env.get(k)]
+    if not shared_values and local:
+        shared_values = [str(Path(local) / 'StrataP' / 'SharedLocks-77214370')]
+    if not python_value or not shared_values:
+        raise ValueError('Generic Python/shared-lock runtime not configured')
+    try:
+        python = Path(python_value)
+        shared_paths = [Path(value) for value in shared_values]
+        if not python.is_absolute() or not all(p.is_absolute() for p in shared_paths):
+            raise ValueError('Generic Python/shared-lock paths must be absolute')
+        python = python.resolve(strict=True)
+        shared_paths = [p.resolve(strict=True) for p in shared_paths]
+    except OSError:
+        raise ValueError('Generic Python/shared-lock runtime missing') from None
+    shared = shared_paths[0]
+    if any(p != shared for p in shared_paths):
+        raise ValueError('Generic shared-lock configuration conflicts')
+    if (not python.is_file() or not shared.is_dir() or
+            not (shared / 'research' / 'p_owned_queue_native_owner.py').is_file()):
+        raise ValueError('Generic Python/shared-lock runtime missing')
     def git(*args):
         return subprocess.run(['git', '-C', str(repo), *args], check=True,
                               capture_output=True, text=True, timeout=10).stdout.strip()
@@ -132,7 +158,8 @@ def _runtime_environment(environ):
     if not script.is_file():
         raise ValueError('Generic owned runner missing')
     env.update(MAB_HEAD=head, MAB_V7_PRIVATE_HOST_MODULE=str(binding),
-               MAB_OLLAMA_EXE=str(ollama))
+               MAB_OLLAMA_EXE=str(ollama), MAB_PYTHON_EXE=str(python),
+               MAB_SHAREDLOCK_REPO=str(shared), MAB_STRATA_SHAREDLOCK_REPO=str(shared))
     return repo, script, head, env
 
 
