@@ -8,11 +8,10 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 import unittest
 
-from app.core import SCHEMA, V11_ENGINE_SHA, StudioError
+from app.core import SCHEMA, V11_ENGINE_SHA, StudioError, EngineManager, run_bridge
 from app.generic_run_import import RECEIPT_NAME, read_generic_run
 from app.project_io import save_unapproved_draft, read_unapproved_draft
 from app.revisions import (GENERIC_AUTHORING_MODE, RevisionStore,
@@ -22,23 +21,6 @@ from app.v11_source_import import read_external_b143_source
 COMPILER = Path(__file__).resolve().parents[1] / 'app' / 'v11_review_compiler.mjs'
 COMPILER_SHA = '477c4306689d9fa62e91cefb30fa2ca877e934479f824585c5f71c7fdb56455d'
 NODE = shutil.which('node')
-COMPILE_SCRIPT = """
-import {readFileSync} from 'node:fs';
-const {compileDesign,verifyCompiled}=await import(process.argv[1]);
-const design=JSON.parse(readFileSync(0,'utf8'));
-const scene=compileDesign(design);
-if(!verifyCompiled(design,scene))throw Error('fixture compile verification failed');
-process.stdout.write(JSON.stringify(scene));
-"""
-
-
-def compile_source(design):
-    result = subprocess.run([NODE, '--input-type=module', '-e', COMPILE_SCRIPT,
-                             COMPILER.as_uri()], input=json.dumps(design, ensure_ascii=False),
-                            capture_output=True, text=True, encoding='utf-8', timeout=30,
-                            check=True)
-    return json.loads(result.stdout)
-
 
 def write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False), encoding='utf-8')
@@ -50,6 +32,18 @@ class GenericRealCompilerRoundtripTests(unittest.TestCase):
     def setUpClass(cls):
         if hashlib.sha256(COMPILER.read_bytes()).hexdigest() != COMPILER_SHA:
             raise AssertionError('Pinned compiler SHA mismatch')
+        temp = tempfile.TemporaryDirectory(prefix='mab-engine-roundtrip-')
+        cls.addClassCleanup(temp.cleanup)
+        # V11 install uses the checked-in compiler, with no download.
+        # Disposable root, never the user's LOCALAPPDATA.
+        cls.manager = EngineManager(Path(temp.name) / '試験 engine')
+        evidence = cls.manager.install(V11_ENGINE_SHA)
+        if evidence['voxels'] != 192 or cls.manager.active_path is None:
+            raise AssertionError('Pinned V11 engine installation failed')
+
+    def compile_source(self, design):
+        return run_bridge(self.manager.active_path, design)
+
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix='mab-test-fixture-')
@@ -64,7 +58,7 @@ class GenericRealCompilerRoundtripTests(unittest.TestCase):
                  axis='y',majorRadius=6,tubeRadius=2),
             dict(id='marker',shape='box',mode='add',material='accent',origin=[5,0,5],
                  size=[1,1,1],repeat=dict(count=2,offset=[2,0,0]))], designOnly=True)
-        self.before = compile_source(self.design)
+        self.before = self.compile_source(self.design)
         self.scope = dict(selected=[18,11,12],radius=2,min=[16,9,10],max=[20,13,14])
 
     def fixture_run(self, name, design, previous=None):
@@ -73,7 +67,7 @@ class GenericRealCompilerRoundtripTests(unittest.TestCase):
         prompt = 'Offline hand-authored integration fixture, not inference'
         brief = hashlib.sha256(prompt.encode()).hexdigest()
         wire = hashlib.sha256(('FIXTURE_ONLY:'+name).encode()).hexdigest()
-        scene = compile_source(design)
+        scene = self.compile_source(design)
         common = dict(status='SOURCE_READY_REVIEW_ONLY',sourceVerified=True,
                       worldContacts=0,worldWrites=0,constructionApproved=False,
                       executionAllowed=False,artStatus='NOT_REVIEWED',BuildPlan={'operations':[]},
@@ -87,7 +81,7 @@ class GenericRealCompilerRoundtripTests(unittest.TestCase):
                        projectLockReleased=True,gates=['BLOCKED']*9,requestSha256=wire,
                        briefSha256=brief,headSha='a'*40,runPath=str(directory),reason=None)
         if previous is not None:
-            old = compile_source(previous)
+            old = self.compile_source(previous)
             identity = dict(previousSourceSha256=old['sourceSha256'],
                             previousGeometrySha256=old['geometrySha256'])
             report.update(generationMode='revision',**identity)
@@ -105,7 +99,7 @@ class GenericRealCompilerRoundtripTests(unittest.TestCase):
 
     def accept(self, directory, **kwargs):
         return read_generic_run(directory,load_design=lambda p:
-            read_external_b143_source(p,allow_v11_shapes=True),compile_design=compile_source,**kwargs)
+            read_external_b143_source(p,allow_v11_shapes=True),compile_design=self.compile_source,**kwargs)
 
     def save_reload(self, result, filename, parent=None, scope=None):
         metadata = dict(draftKind=result['kind'],origin='revision' if parent else 'new-ai',
@@ -117,9 +111,9 @@ class GenericRealCompilerRoundtripTests(unittest.TestCase):
         path=self.root/filename
         scene=result['scene']
         save_unapproved_draft(path,result['design'],metadata,scene['sourceSha256'],
-                              scene['geometrySha256'],compile_source)
+                              scene['geometrySha256'],self.compile_source)
         restored,info=read_unapproved_draft(path)
-        compiled=compile_source(restored)
+        compiled=self.compile_source(restored)
         self.assertEqual(compiled,scene)
         self.assertEqual(info['provider'],'GENERIC_OWNED_REVIEW')
         self.assertEqual(info['sourceSha256'],compiled['sourceSha256'])
@@ -153,7 +147,7 @@ class GenericRealCompilerRoundtripTests(unittest.TestCase):
         revised=self.store.commit(draft,compiled,engine_commit=V11_ENGINE_SHA,operation='revision',
                                   previous_id=original['revisionId'],expected_head_id=original['revisionId'])
         self.assertEqual(revised['authoringMode'],GENERIC_AUTHORING_MODE)
-        restored=RevisionStore(self.history_dir).restore_previous(engine_commit=V11_ENGINE_SHA,verify=compile_source)
+        restored=RevisionStore(self.history_dir).restore_previous(engine_commit=V11_ENGINE_SHA,verify=self.compile_source)
         self.assertEqual(restored['scene'],scene)
         self.assertEqual(restored['authoringMode'],GENERIC_AUTHORING_MODE)
         self.assertFalse(restored['constructionApproved'])
