@@ -34,7 +34,7 @@ from app.v11_versions import V11Versions, latest_v11_commit
 from app.v11_run_import import read_run as read_v11_run
 from app.generic_run_import import read_generic_run, RECEIPT_NAME as GENERIC_RECEIPT_NAME
 from app.generic_generation import (normalize_xyz, prepare_generic, run_prepared_generic,
-                                    format_generic_brief, validate_generic_brief)
+                                    format_generic_brief, validate_generic_brief, generic_hold_message)
 from app.v11_studio_generation import (MODEL as V11_STUDIO_MODEL,
                                        V11GenerationError,
                                        run_new_generation as run_v11_studio_generation)
@@ -2572,7 +2572,7 @@ class Studio(tk.Tk):
                 self.status.set('要求が切り替わりました。結果は自動受入しません。')
                 return
             if directory is None or receipt.get('status') != 'SOURCE_READY_REVIEW_ONLY':
-                self.status.set('汎用実行はHOLDです。ownerの完了レシートを確認してください。自動再試行なし。')
+                self.status.set(generic_hold_message(receipt))
                 return
             if Path(directory).resolve() != out_dir.resolve():
                 raise StudioError('完了成果フォルダが要求と一致しません')
