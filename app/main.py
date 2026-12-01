@@ -2236,17 +2236,25 @@ class Studio(tk.Tk):
             messagebox.showerror('作品合成', str(exc), parent=self)
             return
         raw = simpledialog.askstring('作品合成の相対位置とXYZ上限',
-            '追加SOURCEの相対移動 dx,dy,dz ; 合成後のX,Y,Z上限\n'
-            '例: 30,0,0;64,32,64\n最大128,96,128・体積500000。元作品は切断・縮小しません。',
-            initialvalue=f'{dx},0,0;' + ','.join(map(str, suggested)), parent=self)
+            '追加SOURCEの相対移動 dx,dy,dz ; 合成後のX,Y,Z上限 ; 回転度,反転(0/1)\n'
+            '例: 30,0,0;64,32,64;90,1\n回転は0/90/180/270。反転は回転後のX軸方向。\n'
+            '回転・反転は追加作品のキャンバス全体に適用してから移動します。\n'
+            '最大128,96,128・体積500000。元作品は切断・縮小しません。',
+            initialvalue=f'{dx},0,0;' + ','.join(map(str, suggested)) + ';0,0', parent=self)
         if raw is None:
             return
         try:
-            left, right = raw.split(';')
+            parts = raw.split(';')
+            if len(parts) not in (2, 3):
+                raise ValueError('expected offset;bounds;rotation,mirror')
+            left, right = parts[:2]
             offset = tuple(int(v.strip()) for v in left.split(','))
             bounds = normalize_xyz(*right.split(','))
+            rotation, flip = (map(int, parts[2].split(',')) if len(parts) == 3 else (0, 0))
+            if rotation not in (0, 90, 180, 270) or flip not in (0, 1):
+                raise ValueError('invalid transform')
         except (ValueError, TypeError):
-            messagebox.showwarning('作品合成', '相対XYZと上限XYZを3整数ずつ入力してください。', parent=self)
+            messagebox.showwarning('作品合成', '相対XYZと上限XYZを3整数ずつ、回転を0/90/180/270、反転を0/1で入力してください。', parent=self)
             return
         if not self._confirm_replace_failed_generation():
             return
@@ -2258,7 +2266,8 @@ class Studio(tk.Tk):
             if (checked['sourceSha256'] != original_scene['sourceSha256'] or
                     checked['geometrySha256'] != original_scene['geometrySha256']):
                 raise StudioError('合成元SOURCEを再現できません')
-            result, combined = compose_sources(original, addition, offset, bounds, compiler)
+            result, combined = compose_sources(original, addition, offset, bounds, compiler,
+                                               rotation=rotation, mirror=bool(flip))
             return result, combined, compare_scenes(checked, combined)
 
         def done(value):
