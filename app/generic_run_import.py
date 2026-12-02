@@ -21,6 +21,22 @@ def _limited_text(value, maximum):
             and not _CONTROL.search(value))
 
 
+def validate_generic_review_note(note, source_sha, geometry_sha):
+    """Preserved model statements, bound to the reviewed source, not attestation."""
+    hashes = ('sourceSha256', 'geometrySha256', 'reportSha256',
+              'receiptSha256', 'originalSha256')
+    if (not isinstance(note, dict) or
+            set(note) != set(hashes) | {'explanation', 'assumptions'} or
+            any(not isinstance(note[k], str) or not SHA.fullmatch(note[k]) for k in hashes) or
+            note['sourceSha256'] != source_sha or note['geometrySha256'] != geometry_sha or
+            not _limited_text(note['explanation'], 800) or
+            _utf16_length(note['explanation']) < 3 or
+            not isinstance(note['assumptions'], list) or len(note['assumptions']) > 12 or
+            not all(_limited_text(item, 250) for item in note['assumptions'])):
+        raise ValueError('Generic review note or SOURCE identity mismatch')
+    return {**note, 'assumptions': list(note['assumptions'])}
+
+
 def _same_json(left, right):
     """JSON identity, preserving object order used by B143's JSON.stringify SHA.
 
@@ -173,7 +189,14 @@ def read_generic_run(directory, *, load_design, compile_design,
             'Generic voxel count mismatch')
     require(all(read(name, limits[name]) == raw for name, raw in files.items()),
             'Generic run changed during import')
+    note = validate_generic_review_note(dict(
+        sourceSha256=scene['sourceSha256'], geometrySha256=scene['geometrySha256'],
+        reportSha256=sha(files['RUN_REPORT.json']), receiptSha256=sha(files[RECEIPT_NAME]),
+        originalSha256=sha(files['MODEL_RESPONSE_ORIGINAL.txt']),
+        explanation=explanation, assumptions=assumptions),
+        scene['sourceSha256'], scene['geometrySha256'])
     return dict(design=design, scene=scene, report=report, receipt=receipt,
+                genericReview=note,
                 kind='revision' if revision else 'new', previousScene=previous_scene,
                 reportSha256=sha(files['RUN_REPORT.json']),
                 receiptSha256=sha(files[RECEIPT_NAME]),

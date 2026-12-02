@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from app.core import BASELINE_SHA, PROJECT_ENGINE_SHAS, StudioError, SCHEMA
 from app.revisions import normalize_edit_scope
+from app.generic_run_import import validate_generic_review_note
 
 UNAPPROVED_SCHEMA = 'mab-studio-unapproved-draft-v1'
 _HEX64 = re.compile(r'[0-9a-f]{64}\Z')
@@ -18,10 +19,21 @@ def _canonical_sha256(value) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _validate_review_metadata(record, source_sha, geometry_sha):
+    if 'genericReview' in record:
+        if record.get('provider') != 'GENERIC_OWNED_REVIEW':
+            raise StudioError('AI説明と作品の由来が一致しません')
+        try:
+            record['genericReview'] = validate_generic_review_note(
+                record['genericReview'], source_sha, geometry_sha)
+        except ValueError as exc:
+            raise StudioError('AI説明とSOURCEの照合に失敗しました') from exc
+
+
 def _validate_previous_draft(record):
     """One optional SOURCE-only undo record, not a second history or scene."""
-    if not isinstance(record, dict) or set(record) != {
-            'design', 'sourceSha256', 'geometrySha256', 'provider', 'model', 'editScope'}:
+    required = {'design', 'sourceSha256', 'geometrySha256', 'provider', 'model', 'editScope'}
+    if not isinstance(record, dict) or not required <= set(record) <= required | {'genericReview'}:
         raise StudioError('修正前の未承認案の形式が不正です')
     design = record['design']
     if (not isinstance(design, dict) or design.get('schema') != SCHEMA
@@ -30,7 +42,9 @@ def _validate_previous_draft(record):
             or not isinstance(record['provider'], str) or len(record['provider']) > 80
             or not isinstance(record['model'], str) or len(record['model']) > 180):
         raise StudioError('修正前の未承認案の検証情報が不正です')
-    return {**record, 'editScope': normalize_edit_scope(record['editScope'])}
+    checked = {**record, 'editScope': normalize_edit_scope(record['editScope'])}
+    _validate_review_metadata(checked, record['sourceSha256'], record['geometrySha256'])
+    return checked
 
 
 def restore_previous_draft(metadata, compile_with_mab):
@@ -43,7 +57,8 @@ def restore_previous_draft(metadata, compile_with_mab):
     scene = compile_with_mab(record['design'])
     _check_compiled_source(scene, record['sourceSha256'], record['geometrySha256'])
     return dict(design=record['design'], scene=scene, provider=record['provider'],
-                model=record['model'], editScope=record['editScope'])
+                model=record['model'], editScope=record['editScope'],
+                **({'genericReview': record['genericReview']} if 'genericReview' in record else {}))
 
 
 def save_unapproved_draft(filename, design, metadata, source_sha: str,
@@ -78,6 +93,7 @@ def save_unapproved_draft(filename, design, metadata, source_sha: str,
     if (metadata['expectedHead'] is None) != (metadata['expectedHeadSnapshotSha256'] is None):
         raise StudioError('承認済み履歴HEAD情報が不整合です')
     metadata = dict(metadata)
+    _validate_review_metadata(metadata, source_sha, geometry_sha)
     if 'editScope' in metadata:
         metadata['editScope'] = normalize_edit_scope(metadata['editScope'])
     if (metadata['draftKind'] == 'revision') != (metadata['origin'] == 'revision'):
@@ -151,6 +167,7 @@ def read_unapproved_draft(filename) -> tuple[dict, dict]:
             or not all(isinstance(metadata.get(k), str) and _HEX64.fullmatch(metadata[k])
                        for k in ('sourceSha256', 'geometrySha256'))):
         raise StudioError('未承認案の検証情報が不正です')
+    _validate_review_metadata(metadata, metadata['sourceSha256'], metadata['geometrySha256'])
     expected_head = metadata.get('expectedHead')
     if expected_head is not None and (not isinstance(expected_head, str)
                                       or not re.fullmatch(r'[0-9a-f]{32}', expected_head)):

@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk, scrolledtext
 
 from app.core import (
     BASELINE_SHA, V11_ENGINE_SHA, PROJECT_ENGINE_SHAS, DEFAULT_BRANCH, EngineManager, StudioError, ModelCancelled,
@@ -32,7 +32,8 @@ from app.v11_watch import (newest_v11_ready_source, newest_v11_ready_run,
                            sync_v11_github_ready_source)
 from app.v11_versions import V11Versions, latest_v11_commit
 from app.v11_run_import import read_run as read_v11_run
-from app.generic_run_import import read_generic_run, RECEIPT_NAME as GENERIC_RECEIPT_NAME
+from app.generic_run_import import (read_generic_run, validate_generic_review_note,
+                                    RECEIPT_NAME as GENERIC_RECEIPT_NAME)
 from app.generic_generation import (normalize_xyz, prepare_generic, run_prepared_generic,
                                     format_generic_brief, validate_generic_brief, generic_hold_message)
 from app.v11_studio_generation import (MODEL as V11_STUDIO_MODEL,
@@ -773,7 +774,10 @@ class Studio(tk.Tk):
         self.export_draft_btn = ttk.Button(self.reviewbar, text='未承認の案を保存',
                                           command=self.export_draft_source, style='Quiet.TButton',
                                           state='disabled')
-        self.export_draft_btn.grid(row=1, column=1, columnspan=2, sticky='w', pady=(6, 0))
+        self.export_draft_btn.grid(row=1, column=1, sticky='w', pady=(6, 0))
+        self.generic_note_btn = ttk.Button(self.reviewbar, text='AI説明',
+            command=self.show_generic_review_note, style='Quiet.TButton', state='disabled')
+        self.generic_note_btn.grid(row=1, column=2, sticky='w', pady=(6, 0))
         self._reviewbar_visible = False
         self.viewer_host = ttk.Frame(right, style='Panel.TFrame')
         self.viewer_host.pack(fill='both', expand=True)
@@ -1142,6 +1146,33 @@ class Studio(tk.Tk):
         if filename:
             return self._open_saved_unapproved_filename(filename)
 
+    def show_generic_review_note(self):
+        candidate = self.pending_revision
+        if self.busy or not candidate or 'genericReview' not in candidate:
+            return
+        try:
+            scene = candidate['scene']
+            note = validate_generic_review_note(candidate['genericReview'],
+                scene['sourceSha256'], scene['geometrySha256'])
+        except (KeyError, ValueError):
+            messagebox.showwarning('AI説明', '表示中のSOURCEと説明が一致しません。', parent=self)
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title('AIの設計説明・前提と制約')
+        dialog.transient(self)
+        dialog.geometry('560x420')
+        panel = ttk.Frame(dialog, padding=12)
+        panel.pack(fill='both', expand=True)
+        ttk.Button(panel, text='閉じる', command=dialog.destroy).pack(side='bottom', pady=(8, 0))
+        content = scrolledtext.ScrolledText(panel, wrap='word', font=('Yu Gothic UI', 10))
+        content.pack(fill='both', expand=True)
+        content.insert('end', 'AI自身の説明です。要望の達成や実際の施工を保証するものではありません。\n\n'
+            + '【設計説明】\n' + note['explanation'] + '\n\n【前提・制約】\n'
+            + ('\n'.join('・' + item for item in note['assumptions']) if note['assumptions']
+               else 'AIからの記載なし（制約がないことの証明ではありません）')
+            + '\n\n【SOURCE照合】\n' + note['sourceSha256'])
+        content.configure(state='disabled')
+
     def _open_saved_unapproved_filename(self, filename):
         if self.busy or self.pending_revision is not None:
             return False
@@ -1193,6 +1224,8 @@ class Studio(tk.Tk):
                 'savedDraftSourceSha': metadata['sourceSha256'],
                 'editScope': copy.deepcopy(metadata.get('editScope')),
             }
+            if 'genericReview' in metadata:
+                candidate['genericReview'] = copy.deepcopy(metadata['genericReview'])
             if kind == 'revision':
                 candidate['parentId'] = metadata['parentId']
                 candidate['parentGeometrySha256'] = metadata['parentGeometrySha256']
@@ -1444,6 +1477,8 @@ class Studio(tk.Tk):
         self.export_draft_btn.configure(state='normal' if not self.busy and self.pending_revision
                                         and self.manager.active_path else 'disabled')
         self.compare_draft_btn.configure(state='normal' if not self.busy and self.pending_revision else 'disabled')
+        self.generic_note_btn.configure(state='normal' if not self.busy
+            and 'genericReview' in (self.pending_revision or {}) else 'disabled')
         scope_editable = not self.busy and not self._revision_scope_locked()
         self.edit_scope_btn.configure(state='normal' if scope_editable and self.preview.scene else 'disabled')
         self.clear_edit_scope_btn.configure(state='normal' if scope_editable and self.edit_scope is not None else 'disabled')
@@ -2376,6 +2411,8 @@ class Studio(tk.Tk):
                     candidate['previousDraft'] = dict(design=original, scene=original_scene,
                         provider=candidate['provider'], model=candidate['model'],
                         editScope=copy.deepcopy(candidate.get('editScope')))
+                    if 'genericReview' in candidate:
+                        candidate['previousDraft']['genericReview'] = candidate.pop('genericReview')
                     candidate.update(design=revised, scene=after, delta=delta, editScope=scope,
                                      provider='OFFLINE_DETAIL_EDIT', model='')
                     candidate.pop('savedDraftSourceSha', None)
@@ -2489,6 +2526,8 @@ class Studio(tk.Tk):
                 draft['previousDraft'] = dict(design=original, scene=original_scene,
                     provider=draft['provider'], model=draft['model'],
                     editScope=copy.deepcopy(draft.get('editScope')))
+                if 'genericReview' in draft:
+                    draft['previousDraft']['genericReview'] = draft.pop('genericReview')
                 draft.update(design=result, scene=combined, delta=delta, editScope=None,
                              provider='OFFLINE_COMPOSITION', model='')
                 draft.pop('savedDraftSourceSha', None)
@@ -2712,9 +2751,13 @@ class Studio(tk.Tk):
             candidate['previousDraft'] = dict(design=original, scene=original_scene,
                 provider=candidate['provider'], model=candidate['model'],
                 editScope=copy.deepcopy(candidate.get('editScope')))
+            if 'genericReview' in candidate:
+                candidate['previousDraft']['genericReview'] = candidate.pop('genericReview')
             candidate.update(design=result['design'], scene=result['scene'],
                 delta=result['delta'], editScope=scope, model=result['report']['model'],
                 provider='GENERIC_OWNED_REVIEW')
+            if 'genericReview' in result:
+                candidate['genericReview'] = copy.deepcopy(result['genericReview'])
             candidate.pop('savedDraftSourceSha', None)
             self._generic_prepared_request = None
             self.edit_scope = copy.deepcopy(scope)
@@ -2822,6 +2865,8 @@ class Studio(tk.Tk):
                     expectedHead=expected_head_id, parentGeometrySha256=previous['geometrySha256'],
                     engineSha=engine_sha, provider='GENERIC_OWNED_REVIEW',
                     model=result['report']['model'], savedDraftPaths=[], editScope=scope)
+                if 'genericReview' in result:
+                    self.pending_revision['genericReview'] = copy.deepcopy(result['genericReview'])
                 self.edit_scope = copy.deepcopy(scope)
                 self.edit_scope_radius.set(str(scope['radius']) if scope else '2')
                 self._update_edit_scope_label()
@@ -2836,9 +2881,11 @@ class Studio(tk.Tk):
                 return
             self._hold_generated_candidate(result['design'], result['scene'],
                 'GENERIC_OWNED_REVIEW', result['report']['model'], expected_head_id)
+            if 'genericReview' in result:
+                self.pending_revision['genericReview'] = copy.deepcopy(result['genericReview'])
             if binding:
                 self._generic_prepared_request = None
-                self._refresh_buttons()
+            self._refresh_buttons()
             self.caption.set('汎用生成結果 | B143合格 | 未承認・未保存')
             self.status.set('完了レシート・原回答・SOURCEを照合し3D表示しました。'
                             '未承認案を保存・修正準備できます。真正実行には個別承認が必要です。')
@@ -3509,6 +3556,8 @@ class Studio(tk.Tk):
                 'model': candidate['model'],
                 'editScope': copy.deepcopy(candidate.get('editScope')),
             }
+            if 'genericReview' in candidate:
+                candidate['previousDraft']['genericReview'] = candidate.pop('genericReview')
             candidate['design'] = revised
             candidate['scene'] = scene
             candidate['delta'] = delta
@@ -3581,6 +3630,9 @@ class Studio(tk.Tk):
             candidate['scene'] = scene
             candidate['provider'] = previous['provider']
             candidate['model'] = previous['model']
+            candidate.pop('genericReview', None)
+            if 'genericReview' in previous:
+                candidate['genericReview'] = copy.deepcopy(previous['genericReview'])
             candidate['editScope'] = copy.deepcopy(previous.get('editScope'))
             self.edit_scope = copy.deepcopy(previous.get('editScope'))
             self.edit_scope_radius.set(str(self.edit_scope['radius']) if self.edit_scope else '2')
@@ -3873,6 +3925,8 @@ class Studio(tk.Tk):
             'provider': str(draft.get('provider', ''))[:80],
             'model': str(draft.get('model', ''))[:180],
         }
+        if 'genericReview' in draft:
+            metadata['genericReview'] = copy.deepcopy(draft['genericReview'])
         if draft.get('kind') == 'revision':
             metadata['parentId'] = draft.get('parentId')
             metadata['parentGeometrySha256'] = draft.get('parentGeometrySha256')
@@ -3884,6 +3938,8 @@ class Studio(tk.Tk):
                 geometrySha256=previous['scene']['geometrySha256'],
                 provider=previous['provider'], model=previous['model'],
                 editScope=copy.deepcopy(previous.get('editScope')))
+            if 'genericReview' in previous:
+                metadata['previousDraft']['genericReview'] = copy.deepcopy(previous['genericReview'])
         design = json.loads(json.dumps(draft['design'], ensure_ascii=False))
         source_sha = draft['scene']['sourceSha256']
         geometry_sha = draft['scene']['geometrySha256']

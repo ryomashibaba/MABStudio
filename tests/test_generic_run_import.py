@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from app.generic_run_import import read_generic_run, RECEIPT_NAME
+from app.generic_run_import import read_generic_run, RECEIPT_NAME, validate_generic_review_note
 
 
 class GenericRunImportTests(unittest.TestCase):
@@ -50,6 +50,17 @@ class GenericRunImportTests(unittest.TestCase):
                            expected_head='c'*40)
         self.assertEqual(result['design'], self.design)
         self.assertFalse(result['constructionApproved'])
+        note = result['genericReview']
+        self.assertEqual(note['explanation'], 'A ring')
+        self.assertEqual(note['assumptions'], [])
+        self.assertEqual(note['reportSha256'], result['reportSha256'])
+        self.assertEqual(note['receiptSha256'], result['receiptSha256'])
+        self.assertEqual(note['originalSha256'], result['originalSha256'])
+        self.assertEqual(validate_generic_review_note(note, 'a'*64, 'b'*64), note)
+        for changed in (dict(note, sourceSha256='f'*64), dict(note, assumptions=['x'*251]),
+                        dict(note, receiptSha256='bad'), dict(note, extra=True)):
+            with self.assertRaises(ValueError):
+                validate_generic_review_note(changed, 'a'*64, 'b'*64)
 
     def test_report_only(self):
         (self.root / RECEIPT_NAME).unlink()
