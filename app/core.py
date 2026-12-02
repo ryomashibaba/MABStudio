@@ -8,6 +8,7 @@ import copy
 import hashlib
 import http.client
 import socket
+import select
 import threading
 import io
 import json
@@ -57,7 +58,60 @@ class _RefuseModelRedirect(urllib.request.HTTPRedirectHandler):
 _MODEL_REQUEST_STATE = threading.local()
 
 
+class _PolledModelRead(io.RawIOBase):
+    """Interruptible raw reads, without poisoning HTTP's buffered reader.
+
+    On Windows, shutdown from a different thread may not wake a blocking
+    socket read promptly. Wait for readability in bounded intervals instead.
+    This is still the same connection and the same HTTP request.
+    """
+    def __init__(self, sock, watcher):
+        super().__init__()
+        self._sock = sock
+        self._watcher = watcher
+        self._idle_timeout = sock.gettimeout()
+        self._raw = sock.makefile('rb', buffering=0)
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        if not len(buffer):
+            return 0
+        deadline = (time.monotonic() + self._idle_timeout
+                    if self._idle_timeout is not None else None)
+        while True:
+            self._watcher.assert_not_interrupted()
+            remaining = deadline - time.monotonic() if deadline is not None else None
+            if remaining is not None and remaining <= 0:
+                raise TimeoutError('Local model socket read timed out')
+            wait = min(0.05, remaining) if remaining is not None else 0.05
+            ready, _, _ = select.select([self._sock], [], [], wait)
+            self._watcher.assert_not_interrupted()
+            if ready:
+                return self._raw.readinto(buffer)
+
+    def close(self):
+        try:
+            self._raw.close()
+        finally:
+            super().close()
+
+
+class _TrackedModelResponse(http.client.HTTPResponse):
+    def __init__(self, sock, *args, **kwargs):
+        super().__init__(sock, *args, **kwargs)
+        watcher = getattr(_MODEL_REQUEST_STATE, 'watcher', None)
+        if watcher is not None and (watcher.cancel_event is not None or watcher.deadline is not None):
+            # No headers have been read yet. Replace only the read wrapper;
+            # HTTP status, headers, chunk framing and size checks stay intact.
+            reader = io.BufferedReader(_PolledModelRead(sock, watcher))
+            self.fp.close()
+            self.fp = reader
+
+
 class _TrackedModelConnection(http.client.HTTPConnection):
+    response_class = _TrackedModelResponse
     def connect(self):
         super().connect()
         watcher = getattr(_MODEL_REQUEST_STATE, 'watcher', None)
@@ -124,7 +178,8 @@ class _ModelRequestWatch:
 
     def assert_not_interrupted(self):
         _raise_if_cancelled(self.cancel_event)
-        if self.reason == 'deadline':
+        if (self.reason == 'deadline' or
+                (self.deadline is not None and time.monotonic() >= self.deadline)):
             raise ModelTransportError(
                 'ローカルAI生成が総時間上限を超えました（15分）。追加推論せず停止しました')
 

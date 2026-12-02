@@ -69,7 +69,10 @@ def controlled_http(mode):
         thread.join(timeout=2)
 
 
-def test_cancel_while_waiting_for_headers_is_prompt_and_never_retries():
+@pytest.mark.parametrize('shutdown_effective', [True, False])
+def test_cancel_while_waiting_for_headers_is_prompt_and_never_retries(monkeypatch, shutdown_effective):
+    if not shutdown_effective:
+        monkeypatch.setattr(core._ModelRequestWatch, '_interrupt', staticmethod(lambda sock: None))
     with controlled_http('header-stall') as (url, requests, received):
         cancel = threading.Event()
         outcome = []
@@ -94,7 +97,10 @@ def test_cancel_while_waiting_for_headers_is_prompt_and_never_retries():
 
 
 @pytest.mark.parametrize('mode', ['header-stall', 'body-stall'])
-def test_total_deadline_is_enforced_during_blocked_io(monkeypatch, mode):
+@pytest.mark.parametrize('shutdown_effective', [True, False])
+def test_total_deadline_is_enforced_during_blocked_io(monkeypatch, mode, shutdown_effective):
+    if not shutdown_effective:
+        monkeypatch.setattr(core._ModelRequestWatch, '_interrupt', staticmethod(lambda sock: None))
     monkeypatch.setattr(core, 'MODEL_STREAM_TOTAL_TIMEOUT', 0.20)
     with controlled_http(mode) as (url, requests, received):
         start = time.monotonic()
