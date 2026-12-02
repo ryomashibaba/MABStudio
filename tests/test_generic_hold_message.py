@@ -30,6 +30,20 @@ class HoldMessageTests(unittest.TestCase):
                 self.assertIn('報告POST数: 不明',msg)
         self.assertIn('不明',generic_hold_message(None))
 
+    def test_only_allowlisted_b143_failure_code_is_explained(self):
+        msg = generic_hold_message(dict(reason='ARCHITECTURE_PLAN_RUN_FAILED',
+            sourceFailureCode='B143_BOX_COORD', modelPostCount=1,
+            reasonDetail='PRIVATE fixture detail'))
+        self.assertIn('B143_BOX_COORD', msg)
+        self.assertIn('箱の原点または寸法', msg)
+        self.assertIn('新しい要求として準備', msg)
+        self.assertNotIn('PRIVATE fixture detail', msg)
+        self.assertIn('自動再試行なし', msg)
+        unknown = generic_hold_message(dict(reason='ARCHITECTURE_PLAN_RUN_FAILED',
+            sourceFailureCode='PRIVATE fixture detail', modelPostCount=1))
+        self.assertNotIn('PRIVATE fixture detail', unknown)
+        self.assertIn('詳細は非表示', unknown)
+
     def test_preparation_failure_redacted_without_retry(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)

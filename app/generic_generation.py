@@ -236,6 +236,21 @@ _HOLD_MESSAGES = {
     'STUDIO_REQUEST_SHA_MISMATCH': '準備時の要求SHAと一致しません',
 }
 
+# Only these reviewed B143/compiler codes may add detail to a generic HOLD.
+# Never display raw PRIVATE diagnostics or model-authored error text.
+_SOURCE_FAILURE_MESSAGES = {
+    'B143_BOX_COORD': '箱の原点または寸法がB143の形式に合いません',
+    'B143_ELLIPSOID_COORD': '楕円体の中心または半径がB143の形式に合いません',
+    'B143_CYLINDER_COORD': '円柱の軸、原点、半径または長さがB143の形式に合いません',
+    'B143_TORUS_COORD': 'トーラスの軸、中心または半径がB143の形式に合いません',
+    'B143_BEAM_COORD': '梁の端点または厚さがB143の形式に合いません',
+    'B143_OUTSIDE_LOCAL_BOUNDS': '形状の占有範囲が指定されたXYZ boundsを越えています',
+    'B143_SHELL_TOO_THICK': '形状に対してシェル厚が大きすぎます',
+    'B143_MATERIAL': '素材または追加・切除モードがB143の形式に合いません',
+    'B143_EMPTY_GEOMETRY': 'コンパイル後に表示できる形状が残りませんでした',
+    'B198G_LOCAL_B143_BOUNDS_LIMIT_EXCEEDED': '要求されたXYZ上限を越える形状が含まれています',
+}
+
 
 def generic_hold_message(receipt):
     """Display only known codes, not arbitrary PRIVATE strings or logs."""
@@ -244,6 +259,11 @@ def generic_hold_message(receipt):
     known = isinstance(reason, str) and reason in _HOLD_MESSAGES
     message = (_HOLD_MESSAGES[reason] + '（' + reason + '）' if known else
                '既存ownerの診断を確認してください（詳細は非表示）')
+    source_code = value.get('sourceFailureCode')
+    if (reason == 'ARCHITECTURE_PLAN_RUN_FAILED' and
+            isinstance(source_code, str) and source_code in _SOURCE_FAILURE_MESSAGES):
+        message = (_SOURCE_FAILURE_MESSAGES[source_code] +
+                   '（' + source_code + '）。原回答を確認し、必要なら内容を直して新しい要求として準備してください')
     posts = value.get('modelPostCount')
     count = str(posts) if type(posts) is int and posts in (0, 1) else '不明'
     return f'汎用実行HOLD: {message}。報告POST数: {count}。自動再試行なし。'
