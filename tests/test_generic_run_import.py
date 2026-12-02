@@ -175,6 +175,13 @@ class GenericRunImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'changed during import'):
             self.read(compile_design=compile_changed)
 
+    def test_overflowing_json_number(self):
+        for raw in ('{"extra":1e999}', '{"extra":[-1e999]}'):
+            with self.subTest(raw=raw):
+                (self.root / 'RUN_REPORT.json').write_text(raw, encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'Invalid JSON number'):
+                    self.read()
+
     def test_duplicate_json(self):
         (self.root / 'RUN_REPORT.json').write_text('{"status":"HOLD","status":"SOURCE_READY_REVIEW_ONLY"}')
         with self.assertRaisesRegex(ValueError, 'Duplicate'):
