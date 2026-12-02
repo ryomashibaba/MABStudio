@@ -3940,8 +3940,8 @@ class Studio(tk.Tk):
         except (StudioError, OSError, ValueError, TypeError) as exc:
             messagebox.showerror('未承認案の保存をHOLD', str(exc), parent=self)
             return
-        name = ''.join(c for c in draft['design'].get('id', 'building')
-                       if c.isascii() and (c.isalnum() or c in '-_'))[:45] or 'building'
+        name = ''.join(c for c in draft['design'].get('id', 'work')
+                       if c.isascii() and (c.isalnum() or c in '-_'))[:45] or 'work'
         folder = self.manager.root / 'unapproved-drafts'
         filename = folder / (name + '-' + datetime.now().strftime('%Y%m%d-%H%M%S-')
                              + uuid.uuid4().hex[:8] + '-unapproved.json')
