@@ -14,9 +14,25 @@ _HEX64 = re.compile(r'[0-9a-f]{64}\Z')
 
 
 def _canonical_sha256(value) -> str:
-    raw = json.dumps(value, ensure_ascii=False, sort_keys=True,
-                     separators=(',', ':')).encode('utf-8')
+    try:
+        raw = json.dumps(value, ensure_ascii=False, sort_keys=True,
+                         separators=(',', ':'), allow_nan=False).encode('utf-8')
+    except (TypeError, ValueError, UnicodeError, OverflowError) as exc:
+        raise StudioError('未承認案にJSONで保存できない値があります') from exc
     return hashlib.sha256(raw).hexdigest()
+
+
+def _draft_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise StudioError('未承認案に重複するJSONキーがあります')
+        result[key] = value
+    return result
+
+
+def _reject_draft_json_constant(value):
+    raise StudioError('未承認案に非標準のJSON数値があります')
 
 
 def _validate_review_metadata(record, source_sha, geometry_sha):
@@ -117,7 +133,7 @@ def save_unapproved_draft(filename, design, metadata, source_sha: str,
     }
     package['packageSha256'] = _canonical_sha256(package)
     # Use the same size limit as the reader; never write an unreopenable package.
-    encoded = json.dumps(package, ensure_ascii=False, indent=2) + '\n'
+    encoded = json.dumps(package, ensure_ascii=False, indent=2, allow_nan=False) + '\n'
     if len(encoded.encode('utf-8')) > 2 * 1024 * 1024:
         raise StudioError('未承認案が2MiBを超えています')
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -143,7 +159,9 @@ def read_unapproved_draft(filename) -> tuple[dict, dict]:
     try:
         if source.stat().st_size > 2 * 1024 * 1024:
             raise StudioError('未承認案が2MiBを超えています')
-        package = json.loads(source.read_text(encoding='utf-8-sig'))
+        package = json.loads(source.read_text(encoding='utf-8-sig'),
+                             object_pairs_hook=_draft_json_object,
+                             parse_constant=_reject_draft_json_constant)
     except StudioError:
         raise
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:

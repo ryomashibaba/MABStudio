@@ -127,7 +127,8 @@ class GenericRunImportTests(unittest.TestCase):
         for explanation, assumptions in [
                 (False, []), ('ab', []), ('x'*801, []), ('valid', {}),
                 ('valid', [False]), ('valid', ['x'*251]), ('valid', ['']*13),
-                ('invalid\x00', []), ('valid', ['🚀'*126])]:
+                ('invalid\x00', []), ('valid', ['🚀'*126]),
+                ('invalid\ud800', []), ('valid', ['\udfff'])]:
             with self.subTest(explanation=repr(explanation)[:20], assumptions=repr(assumptions)[:20]):
                 self.write('MODEL_RESPONSE_ORIGINAL.txt', dict(design=self.design,
                            explanation=explanation, assumptions=assumptions))

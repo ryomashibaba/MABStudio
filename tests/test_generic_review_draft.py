@@ -40,3 +40,40 @@ def test_review_note_save_reload_and_undo(tmp_path):
     )):
         with pytest.raises(StudioError):
             save(tmp_path/f'invalid-{i}.json', invalid)
+
+
+def test_draft_reader_rejects_duplicate_keys_and_invalid_json_values(tmp_path):
+    for i, (raw, message) in enumerate((
+        ('{"schema":"a","schema":"b"}', '重複'),
+        ('{"nested":{"a":1,"a":2}}', '重複'),
+        ('{"value":NaN}', '非標準'),
+        ('{"value":Infinity}', '非標準'),
+        ('{"value":-Infinity}', '非標準'),
+    )):
+        path = tmp_path / f'bad-{i}.json'
+        path.write_text(raw, encoding='utf-8')
+        with pytest.raises(StudioError, match=message):
+            read_unapproved_draft(path)
+
+
+def test_review_note_cannot_store_unpaired_surrogates(tmp_path):
+    design = dict(schema=SCHEMA, id='reef')
+    scene = dict(sourceSha256='a'*64, geometrySha256='b'*64, designOnly=True,
+                 readiness='NOT_PREPARED', worldContacts=0, worldCoordinates=None,
+                 stats=dict(constructionApproved=False), BuildPlan=dict(operations=[]))
+    note = dict(sourceSha256='a'*64, geometrySha256='b'*64, reportSha256='c'*64,
+                receiptSha256='d'*64, originalSha256='e'*64,
+                explanation='invalid\ud800', assumptions=[])
+    metadata = dict(draftKind='new', origin='new-ai', engineSha=V11_ENGINE_SHA,
+                    expectedHead=None, expectedHeadSnapshotSha256=None,
+                    provider='GENERIC_OWNED_REVIEW', model='qwen3:14b',
+                    genericReview=note)
+    path = tmp_path / 'invalid.json'
+    with pytest.raises(StudioError, match='AI説明'):
+        save_unapproved_draft(path, design, metadata, 'a'*64, 'b'*64, lambda d: scene)
+    assert not path.exists()
+    metadata['genericReview'] = dict(note, explanation='正常な説明🚀')
+    metadata['extra'] = float('inf')
+    with pytest.raises(StudioError, match='JSON'):
+        save_unapproved_draft(path, design, metadata, 'a'*64, 'b'*64, lambda d: scene)
+    assert not path.exists()

@@ -9,7 +9,7 @@ import tempfile
 RECEIPT_NAME = 'BOUNDED_OWNED_RESULT.json'
 SHA = re.compile(r'[0-9a-f]{64}\Z')
 HEAD = re.compile(r'[0-9a-f]{40}\Z')
-_CONTROL = re.compile(r'[\u0000-\u0008\u000b-\u001f]')
+_CONTROL = re.compile(r'[\u0000-\u0008\u000b-\u001f\ud800-\udfff]')
 
 
 def _utf16_length(value):
