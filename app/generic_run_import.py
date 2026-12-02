@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import tempfile
@@ -62,8 +63,13 @@ def read_generic_json_object(raw):
         return value
     def constant(value):
         raise ValueError('Invalid JSON constant: ' + value)
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError('Invalid JSON number: ' + value)
+        return number
     value = json.loads(raw.decode('utf-8'), object_pairs_hook=pairs,
-                       parse_constant=constant)
+                       parse_constant=constant, parse_float=finite_float)
     if not isinstance(value, dict):
         raise ValueError('Expected generic JSON object')
     return value
