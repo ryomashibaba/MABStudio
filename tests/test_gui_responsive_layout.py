@@ -95,7 +95,16 @@ def test_creation_buttons_stay_inside_panel_on_high_dpi(tmp_path, monkeypatch,
         for widget in (app.generate_btn, app.sample_btn, app.import_v11_btn,
                        app.open_draft_btn, app.compose_btn, app.generic_terrain_box):
             assert widget.winfo_ismapped()
-            assert widget.winfo_rooty() + widget.winfo_height() <= app.winfo_rooty() + height
+            # Scrollable content may extend past the canvas, but every action
+            # must be reachable without moving the dialog outside the window.
+            canvas = app._extra_creation.canvas
+            total = app._extra_creation.content.winfo_reqheight()
+            canvas.yview_moveto(widget.winfo_y() / max(1, total))
+            app.update()
+            assert canvas.winfo_rooty() <= widget.winfo_rooty()
+            assert widget.winfo_rooty() + widget.winfo_height() <= canvas.winfo_rooty() + canvas.winfo_height()
+        assert app._extra_creation.winfo_rooty() >= app.winfo_rooty()
+        assert app._extra_creation.winfo_rooty() + app._extra_creation.winfo_height() <= app.winfo_rooty() + height
         app._extra_creation.place_forget()
         app._model_toggle.invoke()
         app.update()
