@@ -41,6 +41,9 @@ class GenericPreparationTests(unittest.TestCase):
             self.assertEqual(check(receipt),receipt)
             for key,value in [('modelPostCount',False),('modelPostCount',1),
                               ('effectiveBoundsLimit',dict(width=128,height=50,depth=20)),
+                              ('effectiveBoundsLimit',dict(width=128.0,height=20,depth=50)),
+                              ('effectiveBoundsLimit',dict(width=128,height=20.0,depth=50)),
+                              ('effectiveBoundsLimit',dict(width=128,height=20,depth=50.0)),
                               ('outDir',str(path.parent/'other')),('inputTokenUpperBound',12289),
                               ('requestSha256','invalid'),('headSha','d'*40)]:
                 with self.subTest(key=key,value=value), self.assertRaises(ValueError):
