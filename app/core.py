@@ -349,7 +349,7 @@ def explain_b143_local_bounds(design: dict) -> str | None:
                           else f'index={i}')
             return (f'要素「{identifier}」（{shape}）がboundsの外です: '
                     + '、'.join(violations) + '。'
-                    '修正案は採用されず、承認済み建築と履歴は変更されません。'
+                    '修正案は採用されず、承認済み作品と履歴は変更されません。'
                     '修正指示で形状とboundsの整合を指定してください。')
     return None
 
@@ -884,10 +884,10 @@ class ModelOutputLimitError(StudioError):
 DEFAULT_OUTPUT_TOKENS = 6400
 MAX_OUTPUT_TOKENS = 8000
 # A complete B143 source is still verified by the pinned MAB engine. The output
-# grammar only bounds the FIRST proposal so a normal building fits in one reply.
+# grammar only bounds the FIRST proposal to keep normal requests within one reply.
 MAX_MODEL_ELEMENTS = 24
 # Compact output is a first-proposal transport boundary, not a new MAB
-# architecture engine. Full B143 source (including richer revisions) is still
+# source compiler. Full B143 source (including richer revisions) is still
 # checked by the unchanged pinned MAB validate/compile/verify functions.
 def _shape_specific_output_schema(*, max_elements: int, compact: bool) -> dict:
     """Describe B143's actual shape/mode *syntax* to constrained decoders.

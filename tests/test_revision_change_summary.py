@@ -35,3 +35,10 @@ def test_only_metadata_change_does_not_claim_source_geometry_change():
     new = deepcopy(old)
     new['brief'] = '改善した設計'
     assert '設計要素は変更なし' in describe_design_changes(old, new)
+
+
+def test_bounds_change_uses_category_neutral_work_language():
+    old = example_library()
+    new = deepcopy(old)
+    new['bounds']['width'] += 1
+    assert describe_design_changes(old, new) == '作品の範囲を変更（設計要素は同じ）'

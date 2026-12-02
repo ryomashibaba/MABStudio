@@ -375,7 +375,7 @@ def apply_studio_ui_refresh(studio):
             if not widget.cget('textvariable'):
                 text = widget.cget('text')
                 if text == 'どんな建築を作りたい？':
-                    widget.configure(text='建築の指示・会話修正')
+                    widget.configure(text='作品の指示・会話修正')
                 elif text == '日本語で自由に指示できます':
                     widget.configure(text='新規設計と部分修正の指示をここに入力')
                     studio._b143_prompt_context_label = widget

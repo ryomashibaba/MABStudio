@@ -164,13 +164,13 @@ def describe_design_changes(old: dict, new: dict, *, max_items: int = 3) -> str:
                 notes.append(f'{label}の{changed}を変更')
     if not notes:
         if old.get('bounds') != new.get('bounds'):
-            return '建築範囲を変更（設計要素は同じ）'
+            return '作品の範囲を変更（設計要素は同じ）'
         return '設計要素は変更なし（タイトル・説明などの変更を含む場合があります）'
     result = '、'.join(notes[:max_items])
     if len(notes) > max_items:
         result += f'、ほか{len(notes)-max_items}件'
     if old.get('bounds') != new.get('bounds'):
-        result += '、建築範囲も変更'
+        result += '、作品の範囲も変更'
     return result
 
 

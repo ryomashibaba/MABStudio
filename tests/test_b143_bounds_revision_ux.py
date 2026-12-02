@@ -38,7 +38,7 @@ def test_bounds_diagnostic_is_precise_read_only(element, expected):
     else:
         assert expected in detail
         assert element['id'] in detail
-        assert '承認済み建築と履歴は変更されません' in detail
+        assert '承認済み作品と履歴は変更されません' in detail
 
 
 def test_bounds_diagnostic_avoids_claiming_bad_json_or_unrelated_errors():

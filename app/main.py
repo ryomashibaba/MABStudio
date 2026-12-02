@@ -3998,8 +3998,8 @@ class Studio(tk.Tk):
         if engine is None:
             messagebox.showwarning('MAB未導入','確認済みB143エンジンが必要です。')
             return
-        name = ''.join(c for c in design.get('id','building') if c.isascii() and
-                       (c.isalnum() or c in '-_'))[:45] or 'building'
+        name = ''.join(c for c in design.get('id','work') if c.isascii() and
+                       (c.isalnum() or c in '-_'))[:45] or 'work'
         label = '未承認案' if draft else '承認済み'
         suffix = '-unapproved-source.json' if draft else '-source.json'
         filename = filedialog.asksaveasfilename(

@@ -40,8 +40,8 @@ canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}canvas
 <button id="perspective" class="active" aria-pressed="true">遠近表示</button><button id="orthographic" aria-pressed="false">平行投影</button>
 <button id="reset">全体表示</button><button id="save">PNG保存</button>
 </div></header>
-<div id="stage"><canvas id="view" tabindex="0" aria-label="マウスで回せる建築モデルのWebGLプレビュー"></canvas>
-<div id="hud"><strong id="scene-name">建築プレビュー</strong><div class="sub" id="scene-stats">初期化中…</div></div>
+<div id="stage"><canvas id="view" tabindex="0" aria-label="マウスで回せる作品のWebGLプレビュー"></canvas>
+<div id="hud"><strong id="scene-name">作品プレビュー</strong><div class="sub" id="scene-stats">初期化中…</div></div>
 <div id="help">ドラッグ: 回転　Shift／右ドラッグ: 移動　ホイール: カーソル位置で拡大　F: 全体　1〜6: 視点</div>
 <div id="status">GPUレンダラーを確認中…</div><div id="error" role="alert"></div></div>
 <div id="section"><label for="slice">Y断面（上の階を隠す）</label><input id="slice" type="range" step="1"><output id="slice-value">全体</output><button id="all">断面解除</button><span class="note">断面は表示のみ。SOURCEやワールドを変更しません。</span></div>

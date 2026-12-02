@@ -315,7 +315,7 @@
   canvas.addEventListener('webglcontextlost',ev=>{ev.preventDefault();fail('GPUコンテキストが失われました。ビューアを再度開いてください。');});
   try{
     recalcGrid();updateSection();markView('iso');
-    $('scene-name').textContent=data.title||'建築プレビュー';
+    $('scene-name').textContent=data.title||'作品プレビュー';
     status.textContent='WebGL GPUビューア · 高DPI · 全方向の境界面メッシュ · オフライン';
     document.documentElement.dataset.ready='true';
   }catch(err){fail('3Dメッシュ初期化エラー: '+String(err.message).slice(0,250));}

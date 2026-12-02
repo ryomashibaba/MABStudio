@@ -480,7 +480,7 @@ class VoxelPreview(tk.Canvas):
     def draw(self):
         self.delete('all')
         w, h = max(1, self.winfo_width()), max(1, self.winfo_height())
-        self.create_text(w//2,h//2,fill='#526174',text='生成した建築のプレビューがここに表示されます' if not self.scene else '描画中...')
+        self.create_text(w//2,h//2,fill='#526174',text='生成した作品のプレビューがここに表示されます' if not self.scene else '描画中...')
         if not self.scene:
             return
         if self._slice_cache is None:

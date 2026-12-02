@@ -858,7 +858,7 @@ class NativeVoxelPreview(tk.Frame):
             return
         if self._bounds is None:
             self._photo = None
-            self._image.configure(text='表示するSOURCE建築がありません' if not self.scene else
+            self._image.configure(text='表示するSOURCE作品がありません' if not self.scene else
                                   'この断面には表示セルがありません', image='',
                                   bg='#f2f5f8', fg='#526174')
             return
