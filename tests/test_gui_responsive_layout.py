@@ -89,7 +89,7 @@ def test_creation_buttons_stay_inside_panel_on_high_dpi(tmp_path, monkeypatch,
         assert app.prompt.winfo_height() >= 65
         assert app.prompt.winfo_rooty() + app.prompt.winfo_height() <= app.generic_prepare_btn.winfo_rooty()
         # Secondary actions remain accessible without reserving prompt space.
-        assert not app.generate_btn.winfo_ismapped()
+        assert not app.generate_btn.winfo_viewable()
         app.extra_creation_btn.invoke()
         app.update()
         for widget in (app.generate_btn, app.sample_btn, app.import_v11_btn,
