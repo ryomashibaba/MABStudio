@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from app.generic_generation import MODEL, ENDPOINT, run_prepared_generic
+from app.generic_generation import (MODEL, ENDPOINT, PRIVATE_APPROVAL_ENV,
+                                    generic_studio_approval, run_prepared_generic)
 
 
 class GenericExecutionTests(unittest.TestCase):
@@ -29,6 +30,7 @@ class GenericExecutionTests(unittest.TestCase):
             requestSha256=self.sha, resourceEvidenceSha256='c'*64,
             inputTokenUpperBound=1000, outDir=str(self.out))
         self.env = dict(MAB_PYTHON_EXE=str(self.python))
+        self.env[PRIVATE_APPROVAL_ENV] = generic_studio_approval(self.prepared)
         self.runtime = patch('app.generic_generation._runtime_environment',
             return_value=(self.root,self.root/'owned.mjs',self.head,self.env))
         self.parent = patch('app.generic_generation.private_run_parent',return_value=self.root)
@@ -63,6 +65,8 @@ class GenericExecutionTests(unittest.TestCase):
             self.assertEqual(argv[:4],['node',str(self.root/'owned.mjs'),'--generic-review',self.sha])
             self.assertEqual(argv[-2:],['--bounds','40,24,40'])
             self.assertIs(kwargs['env'],self.env)
+            self.assertEqual(kwargs['env'][PRIVATE_APPROVAL_ENV],
+                             generic_studio_approval(self.prepared))
             self.out.mkdir()
             (self.out/'BOUNDED_OWNED_RESULT.json').write_text(json.dumps(receipt),encoding='utf-8')
             return SimpleNamespace(returncode=0,stdout=json.dumps(receipt))
@@ -84,6 +88,21 @@ class GenericExecutionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'cancelled'):
                 self.launch(cancel_event=SimpleNamespace(is_set=lambda:True))
             call.assert_not_called()
+
+    def test_missing_or_stale_private_approval_no_launch(self):
+        for value in (None, 'stale approval', 'duplicate-case'):
+            with self.subTest(value=value):
+                env = dict(self.env)
+                if value is None:
+                    env.pop(PRIVATE_APPROVAL_ENV)
+                elif value == 'duplicate-case':
+                    env[PRIVATE_APPROVAL_ENV.lower()] = 'old approval'
+                else:
+                    env[PRIVATE_APPROVAL_ENV] = value
+                with patch('app.generic_generation.subprocess.run') as call:
+                    with self.assertRaisesRegex(ValueError, 'fresh, exact Studio approval'):
+                        self.launch(approved_environ=env)
+                    call.assert_not_called()
 
     def test_revision_original_changed_no_launch(self):
         original=self.out.with_name(self.out.name+'-previous.json')

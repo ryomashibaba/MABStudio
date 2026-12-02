@@ -6,6 +6,15 @@ from app import core
 from app import main as studio_main
 
 
+def _disable_background_services(monkeypatch):
+    # These tests inspect Tk layout only. Never start the Education service,
+    # refresh a model catalog, or perform the delayed V11 startup checks.
+    for name in ('_startup', '_start_education_server', '_check_v11_ready_source'):
+        monkeypatch.setattr(studio_main.Studio, name, lambda self: None)
+    monkeypatch.setattr(studio_main, 'read_model_catalog',
+                        lambda *args, **kwargs: pytest.fail('Model catalog access in layout test'))
+
+
 @pytest.mark.parametrize('width,compact', [(990, True), (1080, True), (1270, False)])
 def test_preview_actions_and_six_views_remain_visible_without_overlap(tmp_path, monkeypatch, width, compact):
     if os.name != 'nt' and not os.environ.get('DISPLAY'):
@@ -18,6 +27,7 @@ def test_preview_actions_and_six_views_remain_visible_without_overlap(tmp_path, 
 
     monkeypatch.setattr(studio_main, 'EngineManager', Manager)
     monkeypatch.delenv('MAB_STUDIO_NATIVE', raising=False)
+    _disable_background_services(monkeypatch)
     app = studio_main.Studio()
     try:
         app.geometry(f'{width}x830+0+0')
@@ -72,6 +82,7 @@ def test_creation_buttons_stay_inside_panel_on_high_dpi(tmp_path, monkeypatch,
 
     monkeypatch.setattr(studio_main, 'EngineManager', Manager)
     monkeypatch.delenv('MAB_STUDIO_NATIVE', raising=False)
+    _disable_background_services(monkeypatch)
     app = studio_main.Studio()
     try:
         app.geometry(f'{width}x{height}+0+0')
@@ -81,11 +92,12 @@ def test_creation_buttons_stay_inside_panel_on_high_dpi(tmp_path, monkeypatch,
         left = app._creation_actions.master
         top = left.winfo_rooty()
         bottom = top + left.winfo_height()
-        for widget in (app.generic_prepare_btn, app.revise_btn,
+        for widget in (app.generic_prepare_btn, app.generic_execute_btn, app.revise_btn,
                        app.generic_accept_btn, app.extra_creation_btn):
             assert widget.winfo_ismapped()
             assert top <= widget.winfo_rooty()
             assert widget.winfo_rooty() + widget.winfo_height() <= bottom
+        assert str(app.generic_execute_btn['state']) == 'disabled'
         assert app.prompt.winfo_height() >= 65
         assert app.prompt.winfo_rooty() + app.prompt.winfo_height() <= app.generic_prepare_btn.winfo_rooty()
         # Secondary actions remain accessible without reserving prompt space.
@@ -129,6 +141,7 @@ def test_ctrl_enter_submits_once_without_changing_source(tmp_path, monkeypatch):
 
     monkeypatch.setattr(studio_main, 'EngineManager', Manager)
     monkeypatch.delenv('MAB_STUDIO_NATIVE', raising=False)
+    _disable_background_services(monkeypatch)
     app = studio_main.Studio()
     try:
         app.update()

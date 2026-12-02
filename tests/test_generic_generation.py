@@ -4,12 +4,58 @@ import tempfile
 import unittest
 
 from app.generic_generation import (normalize_xyz, build_args, validate_prepared,
-                                    MODEL, ENDPOINT, generic_hold_message)
+                                    MODEL, ENDPOINT, generic_hold_message,
+                                    PRIVATE_APPROVAL_ENV, generic_studio_approval,
+                                    generic_studio_approval_environment,
+                                    _preparation_environment)
 from app.revisions import assert_prepared_edit_scope
 from app.core import StudioError
 
 
 class GenericPreparationTests(unittest.TestCase):
+    def test_studio_approval_binds_exact_request_and_head(self):
+        request = dict(schema='mab-generic-review-request-v1',
+            purpose='GENERIC_B143_REVIEW', mode='creation', model=MODEL,
+            endpoint=ENDPOINT, maxOutputTokens=4096, modelPostCount=0,
+            headSha='a'*40, requestSha256='b'*64, briefSha256='c'*64)
+        approval = generic_studio_approval(request)
+        self.assertEqual(approval,
+            f"APPROVE ONE R125 QWEN3:14B STUDIO NEW POST {'b'*64} ON HEAD {'a'*40}")
+        for field, value in (('modelPostCount', True), ('modelPostCount', 1),
+                             ('headSha', 'bad'), ('requestSha256', 'bad'),
+                             ('purpose', 'ARCHPLAN'), ('mode', 'other')):
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                generic_studio_approval(dict(request, **{field:value}))
+
+    def test_revision_approval_requires_exact_original_identity(self):
+        request = dict(schema='mab-generic-review-request-v1',
+            purpose='GENERIC_B143_REVIEW', mode='revision', model=MODEL,
+            endpoint=ENDPOINT, maxOutputTokens=4096, modelPostCount=0,
+            headSha='a'*40, requestSha256='b'*64, briefSha256='c'*64,
+            previousSourceSha256='d'*64, previousGeometrySha256='e'*64)
+        self.assertIn('b'*64, generic_studio_approval(request))
+        with self.assertRaisesRegex(ValueError, 'REVISION_MISMATCH'):
+            generic_studio_approval(dict(request, previousGeometrySha256='bad'))
+
+    def test_preparation_drops_inherited_approval_without_mutating_environment(self):
+        source = {PRIVATE_APPROVAL_ENV.lower():'old request approval', 'OTHER':'kept'}
+        prepared_env = _preparation_environment(source)
+        self.assertNotIn(PRIVATE_APPROVAL_ENV, prepared_env)
+        self.assertNotIn(PRIVATE_APPROVAL_ENV.lower(), prepared_env)
+        self.assertEqual(prepared_env['OTHER'], 'kept')
+        self.assertEqual(source[PRIVATE_APPROVAL_ENV.lower()], 'old request approval')
+
+    def test_execution_environment_replaces_old_approval_with_current_one(self):
+        request = dict(schema='mab-generic-review-request-v1',
+            purpose='GENERIC_B143_REVIEW', mode='creation', model=MODEL,
+            endpoint=ENDPOINT, maxOutputTokens=4096, modelPostCount=0,
+            headSha='a'*40, requestSha256='b'*64, briefSha256='c'*64)
+        source = {PRIVATE_APPROVAL_ENV.lower():'old request approval', 'OTHER':'kept'}
+        env = generic_studio_approval_environment(source, request)
+        self.assertEqual(env[PRIVATE_APPROVAL_ENV], generic_studio_approval(request))
+        self.assertNotIn(PRIVATE_APPROVAL_ENV.lower(), env)
+        self.assertEqual(source[PRIVATE_APPROVAL_ENV.lower()], 'old request approval')
+
     def test_xyz_order(self):
         self.assertEqual(normalize_xyz('40','20','50'), dict(width=40,height=20,depth=50))
         self.assertEqual(build_args('Create a ring', MODEL, normalize_xyz(40,20,50),

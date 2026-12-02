@@ -1,12 +1,15 @@
 """Headless regression of the production Studio entry; owner/GUI mocked."""
 import ast
 import copy
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from app.generic_generation import generic_hold_message
+from app.generic_generation import (MODEL, ENDPOINT, PRIVATE_APPROVAL_ENV,
+                                    generic_studio_approval_environment)
 from app.revisions import assert_prepared_edit_scope
 from app.core import StudioError
 
@@ -43,7 +46,6 @@ class ExecutionTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.out = Path(tmp.name) / 'run'
         self.sha = 'a' * 64
-        self.env = {'private': 'fixture'}
         self.s = s = Studio()
         s.busy = s._closed = False
         s.manager = SimpleNamespace(active_path=Path(tmp.name), active_sha=V11_ENGINE_SHA)
@@ -54,18 +56,32 @@ class ExecutionTests(unittest.TestCase):
         s.terrain = None
         s.edit_scope = None
         s._coords = Mock(return_value=(1, 2, 3))
-        s._generic_prepared_request = dict(requestSha256=self.sha, studioExpectedHead=None,
+        s.prompt = Mock()
+        s.prompt.get.return_value = 'visible prompt'
+        s.model = Mock()
+        s.model.get.return_value = MODEL
+        s.prompt_mode = Mock()
+        s.prompt_mode.get.return_value = 'new'
+        s.generic_terrain_enabled = Mock()
+        s.generic_terrain_enabled.get.return_value = False
+        s.llm_provider = Mock()
+        s.llm_provider.get.return_value = 'Ollama'
+        s._generic_prepared_request = dict(schema='mab-generic-review-request-v1',
+            purpose='GENERIC_B143_REVIEW', requestSha256=self.sha, briefSha256='d'*64,
+            headSha='c'*40, model=MODEL, endpoint=ENDPOINT, maxOutputTokens=4096,
+            modelPostCount=0, studioExpectedHead=None,
             studioExpectedHeadSnapshotSha256=None, mode='creation', outDir=str(self.out),
-            studioPrompt='fixture')
+            studioPrompt='fixture', studioInputPrompt='visible prompt',
+            studioInputModel=MODEL, studioInputMode='new', studioTerrainEnabled=False)
         s.accept_prepared_generic = Mock(return_value=True)
         s._check_generic_draft_base = Mock()
         s._start = Mock()
         run_prepared_generic.reset_mock(side_effect=True, return_value=True)
         run_bridge.reset_mock(side_effect=True, return_value=True)
 
-    def launch(self, sha=None):
-        return self.s.execute_approved_generic(approved_environ=self.env,
-            approved_request_sha=self.sha if sha is None else sha)
+    def launch(self):
+        with patch.dict(os.environ, {PRIVATE_APPROVAL_ENV: 'stale approval'}):
+            return self.s.execute_approved_generic()
 
     def callbacks(self):
         return self.s._start.call_args.args[1:]
@@ -75,7 +91,12 @@ class ExecutionTests(unittest.TestCase):
         work, done = self.callbacks()
 
         def owner(**kw):
-            self.assertEqual(kw['approved_environ'], self.env)
+            expected = generic_studio_approval_environment(
+                {}, self.s._generic_prepared_request)[PRIVATE_APPROVAL_ENV]
+            self.assertEqual(kw['approved_environ'][PRIVATE_APPROVAL_ENV],
+                             expected)
+            self.assertNotEqual(kw['approved_environ'][PRIVATE_APPROVAL_ENV], 'stale approval')
+            self.received_env = dict(kw['approved_environ'])
             return {'status': 'SOURCE_READY_REVIEW_ONLY'}, self.out
 
         run_prepared_generic.side_effect = owner
@@ -83,10 +104,11 @@ class ExecutionTests(unittest.TestCase):
         self.s.accept_prepared_generic.assert_called_once()
         self.assertFalse(self.launch())
         run_prepared_generic.assert_called_once()
-        self.assertEqual(self.env, {'private': 'fixture'})
+        self.assertNotIn(PRIVATE_APPROVAL_ENV, os.environ)
 
     def test_wrong_sha(self):
-        self.assertFalse(self.launch('b' * 64))
+        self.s._generic_prepared_request['modelPostCount'] = 1
+        self.assertFalse(self.launch())
         self.s._start.assert_not_called()
 
     def test_busy_closed(self):
@@ -148,17 +170,22 @@ class ExecutionTests(unittest.TestCase):
         done(work())
         self.s.accept_prepared_generic.assert_not_called()
 
+    def test_changed_visible_prompt_cannot_authorize_prepared_request(self):
+        self.s.prompt.get.return_value = 'different visible prompt'
+        self.assertFalse(self.launch())
+        self.s._start.assert_not_called()
+
     def revision(self):
         s = self.s
         p = s._generic_prepared_request
         h = dict(revisionId='r', snapshotSha256='snap', authoringMode=GENERIC_AUTHORING_MODE,
-                 design={'id': 'reef'}, sourceSha256='source', geometrySha256='geo')
+                 design={'id': 'reef'}, sourceSha256='e'*64, geometrySha256='f'*64)
         s.history.head.return_value = h
         s.current_snapshot = {'revisionId': 'r'}
         s.design = h['design']
-        s.scene = dict(sourceSha256='source', geometrySha256='geo')
+        s.scene = dict(sourceSha256='e'*64, geometrySha256='f'*64)
         p.update(mode='revision', studioExpectedHead='r', studioExpectedHeadSnapshotSha256='snap',
-                 studioParentId='r', previousSourceSha256='source', previousGeometrySha256='geo',
+                 studioParentId='r', previousSourceSha256='e'*64, previousGeometrySha256='f'*64,
                  studioEditScope=None)
         return p
 
@@ -205,7 +232,8 @@ class ExecutionTests(unittest.TestCase):
 
     def test_terrain_changed(self):
         self.s._generic_prepared_request.update(studioTerrainAnchor=[1, 2, 3],
-            studioTerrainArchiveSha256='archive')
+            studioTerrainArchiveSha256='archive', studioTerrainEnabled=True)
+        self.s.generic_terrain_enabled.get.return_value = True
         self.s.terrain = {'archiveSha256': 'another'}
         self.assertFalse(self.launch())
         self.s._start.assert_not_called()

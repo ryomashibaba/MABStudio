@@ -35,7 +35,9 @@ from app.v11_run_import import read_run as read_v11_run
 from app.generic_run_import import (read_generic_run, validate_generic_review_note,
                                     RECEIPT_NAME as GENERIC_RECEIPT_NAME)
 from app.generic_generation import (normalize_xyz, prepare_generic, run_prepared_generic,
-                                    format_generic_brief, validate_generic_brief, generic_hold_message)
+                                    format_generic_brief, validate_generic_brief,
+                                    generic_hold_message,
+                                    generic_studio_approval_environment)
 from app.v11_studio_generation import (MODEL as V11_STUDIO_MODEL,
                                        V11GenerationError,
                                        run_new_generation as run_v11_studio_generation)
@@ -626,6 +628,11 @@ class Studio(tk.Tk):
             text='新しい作品を準備（XYZ指定）', command=self.prepare_generic_design,
             style='Primary.TButton')
         self.generic_prepare_btn.pack(fill='x', pady=(0, 3))
+        self.generic_execute_btn = ttk.Button(self._creation_actions,
+            text='準備済み要求を承認して1回実行',
+            command=self.execute_approved_generic, state='disabled',
+            style='Primary.TButton')
+        self.generic_execute_btn.pack(fill='x', pady=(0, 3))
         self.generate_btn = ttk.Button(self._extra_creation.content, text='建築専用の新規設計（従来版）',
                                        command=lambda: self._run_extra_creation(self.generate))
         self.generate_btn.pack(fill='x', pady=(0, 3))
@@ -639,7 +646,7 @@ class Studio(tk.Tk):
             state='disabled')
         self.generic_accept_btn.pack(fill='x', pady=(0, 3))
         self._creation_note = ttk.Label(self._extra_creation.content,
-                  text='汎用作品は要求を準備し、承認接続後に1回実行します。準備だけでは推論しません。従来の建築専用経路も利用できます。',
+                  text='要求準備だけではモデルへ送信しません。準備済み要求を専用ボタンで承認すると1回実行し、結果は未承認案として確認します。',
                   style='Muted.TLabel', wraplength=320)
         self._creation_note.pack(anchor='w', pady=(0, 5))
         self.repair_generation_btn = ttk.Button(
@@ -1442,6 +1449,17 @@ class Studio(tk.Tk):
                   '修正案を取り消す' if can_undo_revision else '前に戻す'))
         if hasattr(self, 'generic_prepare_btn'):
             self.generic_prepare_btn.configure(state='normal' if ready and self.manager.active_path and self.manager.active_sha == V11_ENGINE_SHA else 'disabled')
+        if hasattr(self, 'generic_execute_btn'):
+            prepared = getattr(self, '_generic_prepared_request', None)
+            is_draft_revision = bool(prepared and prepared.get('studioDraftRevision'))
+            context_ready = (self._is_generic_new_draft(self.pending_revision)
+                             if is_draft_revision else self.pending_revision is None)
+            can_execute_generic = bool(
+                prepared and not prepared.get('studioExecutionAttempted')
+                and not self.busy and context_ready and self.manager.active_path
+                and self.manager.active_sha == V11_ENGINE_SHA)
+            self.generic_execute_btn.configure(
+                state='normal' if can_execute_generic else 'disabled')
         if hasattr(self, 'generic_terrain_box'):
             self.generic_terrain_box.configure(state='disabled' if self.busy else 'normal')
         can_import_draft_result = (not self.busy and self._is_generic_new_draft(self.pending_revision)
@@ -2575,23 +2593,26 @@ class Studio(tk.Tk):
                 scope = (self.pending_revision or {}).get('editScope')
             assert_prepared_edit_scope(prepared, scope)
 
-    def execute_approved_generic(self, *, approved_environ, approved_request_sha):
-        """UI-thread entry for an actual PRIVATE approval provider.
-
-        Intentionally not exposed as a button until the existing Windows
-        approval provider is verified. No approval is generated here.
-        """
+    def execute_approved_generic(self):
+        """The explicit button action approves only the exact prepared request."""
         if self.busy or self._closed:
             return False
         current = getattr(self, '_generic_prepared_request', None)
-        if not isinstance(current, dict) or not isinstance(approved_environ, dict):
+        if not isinstance(current, dict):
             return False
+        approved_request_sha = current.get('requestSha256')
         if (not isinstance(approved_request_sha, str) or len(approved_request_sha) != 64
                 or any(c not in '0123456789abcdef' for c in approved_request_sha)
-                or approved_request_sha != current.get('requestSha256')
                 or current.get('studioExecutionAttempted')):
             return False
         try:
+            if (self.prompt.get('1.0', 'end').strip() != current.get('studioInputPrompt')
+                    or self.model.get().strip() != current.get('studioInputModel')
+                    or self.prompt_mode.get() != current.get('studioInputMode')
+                    or bool(self.generic_terrain_enabled.get()) !=
+                    bool(current.get('studioTerrainEnabled'))
+                    or self.llm_provider.get() != 'Ollama'):
+                raise StudioError('要求準備後に入力またはモデル選択が変わりました。再準備してください。')
             self._check_generic_terrain_context(current)
             engine, engine_sha = self.manager.active_path, self.manager.active_sha
             if engine is None or engine_sha != V11_ENGINE_SHA:
@@ -2627,13 +2648,13 @@ class Studio(tk.Tk):
             if out_dir.exists() or out_dir.is_symlink():
                 raise StudioError('実行済みまたは使用中の要求です。再実行しません')
             prepared = copy.deepcopy(current)
-            env = dict(approved_environ)
+            env = generic_studio_approval_environment(os.environ, current)
         except (StudioError, OSError, ValueError, KeyError, TypeError) as exc:
             self.status.set(str(exc))
             return False
 
-        # Never expose the supplied PRIVATE environment in status, logs, or
-        # prepared request metadata. An attempted request is not reusable.
+        # Keep the one-request PRIVATE verifier input only in this child
+        # environment. Never log it, persist it, or reuse an inherited value.
         current['studioExecutionAttempted'] = True
         prepared['studioExecutionAttempted'] = True
 
@@ -2969,7 +2990,10 @@ class Studio(tk.Tk):
                 'モデルには送信していません。')
             return
         prompt = self.prompt.get('1.0', 'end').strip()
+        visible_prompt = prompt
         model = self.model.get().strip()
+        visible_model = model
+        visible_mode = self.prompt_mode.get()
         if self.llm_provider.get() != 'Ollama' or model != V11_STUDIO_MODEL:
             messagebox.showwarning('汎用モデル', '現在の汎用実行候補はOllamaのqwen3:14bに対応しています。')
             return
@@ -3067,11 +3091,19 @@ class Studio(tk.Tk):
         def done(prepared):
             if self.manager.active_sha != engine_sha or self.manager.active_path is None:
                 raise StudioError('準備中にB143が変わりました。実行しないでください。')
+            if (self.prompt.get('1.0', 'end').strip() != visible_prompt
+                    or self.model.get().strip() != visible_model
+                    or self.prompt_mode.get() != visible_mode):
+                raise StudioError('準備中に入力またはモデル選択が変わりました。再準備してください。')
             current_head = self.history.head()
             if ((current_head['revisionId'] if current_head else None) != expected_head or
                     (current_head.get('snapshotSha256') if current_head else None) != expected_snapshot):
                 raise StudioError('準備中に承認済み履歴が変わりました。実行しないでください。')
             prepared.update(terrain_metadata)
+            prepared['studioInputPrompt'] = visible_prompt
+            prepared['studioInputModel'] = visible_model
+            prepared['studioInputMode'] = visible_mode
+            prepared['studioTerrainEnabled'] = bool(terrain_metadata)
             self._check_generic_terrain_context(prepared)
             prepared['studioExpectedHead'] = expected_head
             prepared['studioExpectedHeadSnapshotSha256'] = expected_snapshot
@@ -3100,9 +3132,10 @@ class Studio(tk.Tk):
             self._refresh_buttons()
             cap = prepared['effectiveBoundsLimit']
             terrain_note = ' / 読取地形付き' if terrain_metadata else ''
-            self.status.set(f'汎用要求準備完了（POST 0）: XYZ {cap["width"]}, {cap["height"]}, {cap["depth"]}{terrain_note}。実行には新しい承認が必要です。')
+            self.status.set(f'汎用要求準備完了（POST 0）: XYZ {cap["width"]}, {cap["height"]}, {cap["depth"]}{terrain_note}。専用ボタンでこの要求を1回だけ承認・実行できます。')
             messagebox.showinfo('汎用要求を準備しました',
-                'モデルへの送信はしていません。\n現在は汎用実行の承認接続待ちです。\n\n'
+                'モデルへの送信はしていません。\n準備済み要求を実行する場合は「準備済み要求を承認して1回実行」を押してください。'
+                'その操作がこの要求1件の承認となり、自動再試行はありません。\n\n'
                 '成果予定フォルダ: ' + prepared['outDir'] + '\n'
                 '要求SHA: ' + prepared['requestSha256'] +
                 ('\n修正元SOURCE: ' + prepared['studioPreviousSourcePath'] if revision else ''), parent=self)

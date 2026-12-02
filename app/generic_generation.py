@@ -1,7 +1,8 @@
 """Prepare a generic owned request without dispatching a model POST.
 
 The existing PRIVATE binding remains responsible for evidence and approval.
-This module does not grant, reuse or synthesize execution approval.
+An explicit Studio execution action creates only the request-bound verifier
+input already used by the V11 path; this module never reuses a prior value.
 """
 from __future__ import annotations
 
@@ -21,6 +22,50 @@ MODEL = 'qwen3:14b'
 ENDPOINT = 'http://127.0.0.1:11435/v1/chat/completions'
 SHA = re.compile(r'[a-f0-9]{64}\Z')
 HEAD = re.compile(r'[a-f0-9]{40}\Z')
+PRIVATE_APPROVAL_ENV = 'MAB_R125_STUDIO_NEW_APPROVAL'
+
+
+def generic_studio_approval(request):
+    """Bind an explicit Studio execution action to this exact request."""
+    if (not isinstance(request, dict) or
+            request.get('schema') != 'mab-generic-review-request-v1' or
+            request.get('purpose') != 'GENERIC_B143_REVIEW' or
+            request.get('mode') not in ('creation', 'revision') or
+            request.get('model') != MODEL or request.get('endpoint') != ENDPOINT or
+            request.get('maxOutputTokens') != 4096 or
+            type(request.get('modelPostCount')) is not int or request['modelPostCount'] != 0 or
+            not isinstance(request.get('headSha'), str) or not HEAD.fullmatch(request['headSha']) or
+            not isinstance(request.get('requestSha256'), str) or not SHA.fullmatch(request['requestSha256']) or
+            not isinstance(request.get('briefSha256'), str) or not SHA.fullmatch(request['briefSha256'])):
+        raise ValueError('GENERIC_STUDIO_APPROVAL_REQUEST_MISMATCH')
+    if request['mode'] == 'revision' and any(
+            not isinstance(request.get(key), str) or not SHA.fullmatch(request[key])
+            for key in ('previousSourceSha256', 'previousGeometrySha256')):
+        raise ValueError('GENERIC_STUDIO_APPROVAL_REVISION_MISMATCH')
+    return (f'APPROVE ONE R125 QWEN3:14B STUDIO NEW POST '
+            f"{request['requestSha256']} ON HEAD {request['headSha']}")
+
+
+def _preparation_environment(environ):
+    """Do not carry an approval from an earlier request into preparation."""
+    env = dict(environ)
+    for key in tuple(env):
+        if isinstance(key, str) and key.upper() == PRIVATE_APPROVAL_ENV:
+            env.pop(key, None)
+    return env
+
+
+def generic_studio_approval_environment(environ, request):
+    """Create an ephemeral child environment after the explicit UI action."""
+    env = _preparation_environment(environ)
+    env[PRIVATE_APPROVAL_ENV] = generic_studio_approval(request)
+    return env
+
+
+def _has_exact_private_approval(environ, request):
+    values = [value for key, value in environ.items()
+              if isinstance(key, str) and key.upper() == PRIVATE_APPROVAL_ENV]
+    return values == [generic_studio_approval(request)]
 
 
 def normalize_xyz(x, y, z):
@@ -210,7 +255,8 @@ def prepare_generic(*, node_exe, prompt, model, bounds, environ=None,
         raise ValueError('Generic revision needs original and identity')
     # Invalid user input must fail before probing the provisioned runtime.
     build_args(prompt, model, bounds, Path('unused-preflight'))
-    repo, script, head, env = _runtime_environment(os.environ if environ is None else environ)
+    env = _preparation_environment(os.environ if environ is None else environ)
+    repo, script, head, env = _runtime_environment(env)
     out_dir = private_run_parent() / (uuid.uuid4().hex + '-generic')
     if out_dir.exists():
         raise ValueError('Generic output already exists')
@@ -260,6 +306,8 @@ def run_prepared_generic(*, node_exe, prepared, prompt, approved_environ,
     if (not isinstance(approved_request_sha, str) or not SHA.fullmatch(approved_request_sha)
             or approved_request_sha != prepared.get('requestSha256')):
         raise ValueError('Generic execution approval request mismatch')
+    if not _has_exact_private_approval(approved_environ, prepared):
+        raise ValueError('Generic execution needs a fresh, exact Studio approval')
     if cancel_event is not None and cancel_event.is_set():
         raise ValueError('Generic execution cancelled before owner launch')
     repo, script, head, env = _runtime_environment(approved_environ)
