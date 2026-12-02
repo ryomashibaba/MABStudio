@@ -150,38 +150,21 @@ def test_cancel_requested_revision_is_discarded_without_history_write(studio,mon
     assert 'disabled' not in app.revise_btn.state()
 
 
-def test_generate_cancel_at_completed_answer_boundary_discards_before_source(studio,monkeypatch):
+def test_generate_cancel_before_v11_dispatch_discards_without_post(studio,monkeypatch):
     app,calls=studio
-    before=app.history.head()
-    output=(app.manager.root/'outputs'/'latest-design.json').read_bytes()
-    def answer_then_cancel(*args,**kwargs):
-        kwargs['cancel_event'].set()  # response completed just before GUI accepts it
-        return copy.deepcopy(example_library())
-    monkeypatch.setattr(studio_main,'ask_llm',answer_then_cancel)
-    app.prompt.insert('1.0','未来的な建物を作る')
-    app.generate()
-    _complete(app)
-    assert calls==[]  # cancelled before SOURCE verification begins
-    assert app.history.head()['revisionId']==before['revisionId']
-    assert (app.manager.root/'outputs'/'latest-design.json').read_bytes()==output
-    assert app.current_snapshot['revisionId']==before['revisionId']
-    assert app.pending_revision is None
-    assert 'キャンセル済み' in app.status.get()
-    assert 'disabled' in app.cancel_btn.state()
-    assert 'disabled' not in app.generate_btn.state()
-
-
-def test_generate_cancel_during_source_verification_discards_result(studio,monkeypatch):
-    app,calls=studio
+    app.llm_provider.set('Ollama')
+    app.model.set(studio_main.V11_STUDIO_MODEL)
     before=app.history.head()
     output=(app.manager.root/'outputs'/'latest-design.json').read_bytes()
     entered=threading.Event();release=threading.Event()
-    def slow_bridge(_engine,design):
+    def owner(*,node_exe,prompt,model,bounded,cancel_event,on_execution_start):
+        assert model == studio_main.V11_STUDIO_MODEL and bounded is True
         entered.set()
         release.wait(2)
-        return _scene(design)
-    monkeypatch.setattr(studio_main,'ask_llm',lambda *a,**kw:copy.deepcopy(example_library()))
-    monkeypatch.setattr(studio_main,'run_bridge',slow_bridge)
+        assert cancel_event.is_set()
+        raise RuntimeError('CANCELLED_BEFORE_STUDIO_NEW_POST')
+    monkeypatch.setattr(studio_main,'run_v11_studio_generation',owner)
+    monkeypatch.setattr(studio_main,'ask_llm',lambda *a,**kw:pytest.fail('legacy model call'))
     app.prompt.insert('1.0','未来的な建物を作る')
     app.generate()
     assert entered.wait(1)
@@ -190,6 +173,7 @@ def test_generate_cancel_during_source_verification_discards_result(studio,monke
     app.cancel_btn.invoke()
     release.set()
     _complete(app)
+    assert calls==[]
     assert app.history.head()['revisionId']==before['revisionId']
     assert (app.manager.root/'outputs'/'latest-design.json').read_bytes()==output
     assert app.current_snapshot['revisionId']==before['revisionId']
@@ -197,6 +181,35 @@ def test_generate_cancel_during_source_verification_discards_result(studio,monke
     assert 'キャンセル済み' in app.status.get()
     assert 'disabled' in app.cancel_btn.state()
     assert 'disabled' not in app.generate_btn.state()
+
+
+def test_generate_disables_cancel_after_v11_dispatch_until_owner_settles(studio,monkeypatch):
+    app,calls=studio
+    before=app.history.head()
+    output=(app.manager.root/'outputs'/'latest-design.json').read_bytes()
+    entered=threading.Event();release=threading.Event();events=[]
+    monkeypatch.setattr(studio_main,'ask_llm',lambda *a,**kw:copy.deepcopy(example_library()))
+    install_owned_generation_double(app,monkeypatch,lambda:studio_main.ask_llm(),
+                                   after_dispatch=(entered,release,events))
+    app.prompt.insert('1.0','未来的な建物を作る')
+    app.generate()
+    end=time.monotonic()+1
+    while not entered.is_set() and time.monotonic()<end:
+        app.update();time.sleep(.01)
+    assert entered.is_set()
+    assert len(events)==1 and not events[0].is_set()
+    assert 'disabled' in app.cancel_btn.state()
+    app.cancel_btn.invoke()
+    assert not events[0].is_set()
+    release.set()
+    _complete(app)
+    assert app.history.head()['revisionId']==before['revisionId']
+    assert (app.manager.root/'outputs'/'latest-design.json').read_bytes()==output
+    assert app.current_snapshot['revisionId']==before['revisionId']
+    assert app.pending_revision is not None
+    assert app.pending_revision['kind']=='new'
+    assert 'disabled' in app.cancel_btn.state()
+    assert 'disabled' in app.generate_btn.state()
     assert 'disabled' not in app.revise_btn.state()
 
 
@@ -325,7 +338,7 @@ def test_draft_review_controls_fit_on_minimum_window(studio):
         assert btn.winfo_rootx() + btn.winfo_width() <= right_edge, btn.cget('text')
 
 
-def install_owned_generation_double(app, monkeypatch, answer):
+def install_owned_generation_double(app, monkeypatch, answer, *, after_dispatch=None):
     """Test-only settled owner/reader doubles; keep real GUI routing/review.
 
     The actual receipt reader and compiler contract have separate integration
@@ -339,6 +352,15 @@ def install_owned_generation_double(app, monkeypatch, answer):
     receipts = {}
     def owner(*, node_exe, prompt, model, bounded, cancel_event, on_execution_start):
         assert model == studio_main.V11_STUDIO_MODEL and bounded is True
+        assert not cancel_event.is_set()
+        on_execution_start()
+        if after_dispatch is not None:
+            entered, release, events = after_dispatch
+            events.append(cancel_event)
+            entered.set()
+            release.wait(2)
+        if cancel_event.is_set():
+            raise RuntimeError('CANCELLED_BEFORE_STUDIO_NEW_POST')
         design = answer()
         scene = studio_main.run_bridge(app.manager.active_path, design)
         brief_sha = hashlib.sha256(prompt.encode('utf-8')).hexdigest()
