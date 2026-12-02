@@ -176,6 +176,27 @@ function Import-PortablePublisherQA {
     }
 }
 
+function Assert-CachedReleaseMatches {
+    param([string]$VerifiedSource, [string]$CachedSource)
+    # Every distributed file must still match the verified ZIP, including
+    # launchers and QA scripts outside the app fingerprint. Generated runtime
+    # files may remain; app/build-input additions are covered by fingerprint.
+    $base = (Resolve-Path -LiteralPath $VerifiedSource).ProviderPath.TrimEnd('\','/')
+    foreach ($entry in @(Get-ChildItem -LiteralPath $base -Recurse -File -Force)) {
+        $relative = $entry.FullName.Substring($base.Length+1)
+        $cached = Join-Path $CachedSource $relative
+        if (!(Test-Path -LiteralPath $cached -PathType Leaf) -or
+            (Get-Item -LiteralPath $cached).Length -ne $entry.Length -or
+            (Get-StudioFileSha256 -Path $cached) -cne (Get-StudioFileSha256 -Path $entry.FullName)) {
+            throw ('CACHED_RELEASE_FILE_MISMATCH: ' + $relative)
+        }
+    }
+    if ((Get-StudioSourceFingerprint -Root $VerifiedSource) -cne
+        (Get-StudioSourceFingerprint -Root $CachedSource)) {
+        throw 'CACHED_RELEASE_FINGERPRINT_MISMATCH'
+    }
+}
+
 function Try-StageUpdate {
     param([string]$Feed, [string]$Current)
     $manifestPath = Join-Path $Feed 'STUDIO_RELEASE.json'
@@ -193,6 +214,7 @@ function Try-StageUpdate {
         $sequenceText -cnotmatch '^[0-9]{10,15}$') { throw 'RELEASE_MANIFEST_INVALID' }
     $sequence = [Int64]::Parse($sequenceText)
     $currentRelease = Read-AcceptedPointer -Path $activePath
+    if ($null -eq $currentRelease) { $currentRelease = Read-AcceptedPointer -Path $previousPath }
     if ($null -ne $currentRelease -and $sequence -le [Int64]$currentRelease.releaseSequence) { return $Current }
     if (Test-Path -LiteralPath $failedPath -PathType Leaf) {
         try {
@@ -208,25 +230,35 @@ function Try-StageUpdate {
     $archive = Join-Path $Feed $filename
     if (!(Test-Path -LiteralPath $archive -PathType Leaf)) { return $Current }
     if ((Get-Item -LiteralPath $archive).Length -gt 32MB) { throw 'RELEASE_ARCHIVE_TOO_LARGE' }
-    if ((Get-StudioFileSha256 -Path $archive) -cne $checksum) { throw 'RELEASE_SHA256_MISMATCH' }
-    Test-ReleasePackage -Path $archive -ReleaseSha $sha
     New-Item -ItemType Directory -Force -Path $sourceRoot | Out-Null
-    if (!(Test-Path -LiteralPath $destination -PathType Container)) {
-        $staging = Join-Path $updateRoot ('stage-' + [Guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path $staging -Force | Out-Null
-        try {
-            Expand-Archive -LiteralPath $archive -DestinationPath $staging
-            $inner = Join-Path $staging ('MABStudio_v03_' + $sha.Substring(0,7))
-            foreach ($required in @('app\main.py','OPEN_MAB_STUDIO.ps1','RUN_WINDOWS_NATIVE_QA.bat',
-                                    'GET_STUDIO_SOURCE_FINGERPRINT.ps1','AUTO_UPDATE_STUDIO.ps1')) {
-                if (!(Test-Path -LiteralPath (Join-Path $inner $required) -PathType Leaf)) {
-                    throw ('RELEASE_REQUIRED_FILE_MISSING: ' + $required)
-                }
-            }
-            Move-Item -LiteralPath $inner -Destination $destination
-        } finally {
-            Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+    $staging = Join-Path $updateRoot ('stage-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $staging -Force | Out-Null
+    try {
+        # Hash the exact local copy that will be extracted, not a mutable sync
+        # folder path checked before extraction.
+        $localArchive = Join-Path $staging 'release.zip'
+        Copy-Item -LiteralPath $archive -Destination $localArchive
+        if ((Get-Item -LiteralPath $localArchive).Length -gt 32MB -or
+            (Get-StudioFileSha256 -Path $localArchive) -cne $checksum) {
+            throw 'RELEASE_SHA256_MISMATCH'
         }
+        Test-ReleasePackage -Path $localArchive -ReleaseSha $sha
+        $extract = Join-Path $staging 'source'
+        Expand-Archive -LiteralPath $localArchive -DestinationPath $extract
+        $inner = Join-Path $extract ('MABStudio_v03_' + $sha.Substring(0,7))
+        foreach ($required in @('app\main.py','OPEN_MAB_STUDIO.ps1','RUN_WINDOWS_NATIVE_QA.bat',
+                                'GET_STUDIO_SOURCE_FINGERPRINT.ps1','AUTO_UPDATE_STUDIO.ps1')) {
+            if (!(Test-Path -LiteralPath (Join-Path $inner $required) -PathType Leaf)) {
+                throw ('RELEASE_REQUIRED_FILE_MISSING: ' + $required)
+            }
+        }
+        if (Test-Path -LiteralPath $destination -PathType Container) {
+            Assert-CachedReleaseMatches -VerifiedSource $inner -CachedSource $destination
+        } else {
+            Move-Item -LiteralPath $inner -Destination $destination
+        }
+    } finally {
+        Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
     }
     # Do not execute a different build during active local-model inference.
     # The updater runs only before the GUI starts; validation is isolated.
