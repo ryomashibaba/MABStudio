@@ -101,6 +101,22 @@ for line in sys.stdin:
     finally:
         session.close()
 
+
+def test_normalized_official_bridge_path_still_checks_pinned_hash_before_start(monkeypatch):
+    from app import education_build as module
+    from app.education_build import EducationBuildSession
+    official = bridge_path().resolve()
+    alias = official.parent / 'unused' / '..' / official.name
+    assert alias != official and alias.resolve() == official
+    monkeypatch.setattr(module, 'FORMAL_ART_ADOPTION_VERIFIED', True)
+    monkeypatch.setattr(module, 'BUILD_BRIDGE_SHA256', '0' * 64)
+    starts = []
+    monkeypatch.setattr(module.subprocess, 'Popen', lambda *a, **kw: starts.append(a))
+    session = EducationBuildSession(script=alias, node='unused-node')
+    with pytest.raises(StudioError, match='整合性が一致しません'):
+        session.ensure_started()
+    assert starts == []
+
 def test_large_fill_uses_best_slab_axis_without_changing_cells(tmp_path):
     cells = [[x,y,z,0,y//5] for x in range(128) for y in range(12) for z in range(100)]
     data = payload()

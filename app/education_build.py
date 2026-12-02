@@ -78,9 +78,11 @@ class EducationBuildSession:
                 raise StudioError('Education接続が終了しました。Studioを起動し直してください')
             if not self.script.is_file():
                 raise StudioError('Education施工ブリッジがありません')
-            if self.script.resolve() == bridge_path().resolve():
+            official_bridge = bridge_path().resolve()
+            is_official_bridge = self.script.resolve() == official_bridge
+            if is_official_bridge:
                 require_formal_art_adoption()
-            if self.script == bridge_path() and hashlib.sha256(self.script.read_bytes()).hexdigest() != BUILD_BRIDGE_SHA256:
+            if is_official_bridge and hashlib.sha256(self.script.read_bytes()).hexdigest() != BUILD_BRIDGE_SHA256:
                 raise StudioError('Education施工ブリッジの整合性が一致しません')
             flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
             self.process = subprocess.Popen(
@@ -134,11 +136,12 @@ def run_education_build(payload: dict, *, stop: threading.Event | None = None,
                         timeout: float = 3600.0, session: EducationBuildSession | None = None) -> dict:
     """Send validated blocks; use a persistent paired world if session is provided."""
     script = Path(script) if script is not None else bridge_path()
-    if script.resolve() == bridge_path().resolve():
+    is_official_bridge = script.resolve() == bridge_path().resolve()
+    if is_official_bridge:
         require_formal_art_adoption()
     if not script.is_file():
         raise StudioError('Education施工ブリッジが見つかりません。新しいStudioをビルドしてください')
-    if session is None and script == bridge_path() and hashlib.sha256(script.read_bytes()).hexdigest() != BUILD_BRIDGE_SHA256:
+    if session is None and is_official_bridge and hashlib.sha256(script.read_bytes()).hexdigest() != BUILD_BRIDGE_SHA256:
         raise StudioError('Education施工ブリッジがソースと一致しません')
     node = node or node_binary()
     flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
