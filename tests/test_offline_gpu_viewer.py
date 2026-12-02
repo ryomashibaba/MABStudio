@@ -33,6 +33,12 @@ def test_json_contains_only_inert_geometry_and_no_sensitive_scene_fields():
     assert json.dumps(scene(),ensure_ascii=False)==before
 
 
+def test_untitled_generic_preview_uses_neutral_label():
+    data = scene()
+    data.pop('previewLabel')
+    assert compact_display_data(data)['title'] == '検証済み作品'
+
+
 def test_inline_html_requires_no_cdn_or_http_or_external_dependencies(tmp_path):
     body=render_offline_html(scene(),cut_level=0)
     assert 'WebGL' in body and 'canvas' in body

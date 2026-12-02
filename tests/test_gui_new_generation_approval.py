@@ -83,6 +83,12 @@ def test_generic_work_review_uses_category_neutral_controls(studio, monkeypatch)
     assert '建築' not in app.status.get()
 
 
+def test_generic_revision_context_without_title_uses_neutral_fallback():
+    from app.studio_ui_refresh import prompt_context
+
+    assert prompt_context(title='', can_revise=True) == '修正対象：作品\n新規設計は別案・修正は対象案'
+
+
 def test_reject_new_draft_preserves_approved_building_and_output(studio, monkeypatch):
     app,_=studio
     before=app.history.head()

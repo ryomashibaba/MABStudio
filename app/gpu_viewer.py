@@ -69,7 +69,7 @@ def compact_display_data(scene: dict, cut_level: int | None = None) -> dict:
         raise GPUViewerError('GPU_VIEWER_SECTION_INVALID')
     label = scene.get('previewLabel')
     if not isinstance(label, str):
-        label = '検証済み建築'
+        label = '検証済み作品'
     return {'schema': 'mab-studio-offline-gpu-preview-v1',
             'voxels': voxels,
             'palette': [c.lower() for c in palette],

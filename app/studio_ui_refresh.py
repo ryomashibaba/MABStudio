@@ -296,7 +296,7 @@ def _refresh_prompt_context(studio):
     pending = studio.pending_revision
     draft = bool(pending is not None and pending.get('kind') == 'new')
     design = (pending.get('design') if draft else studio.design) if can_revise else None
-    title = design.get('title', '建築') if isinstance(design, dict) else ''
+    title = design.get('title', '作品') if isinstance(design, dict) else ''
 
     # Match the exact scope source passed by revise_design / its new-draft path.
     scope_data = studio.edit_scope
