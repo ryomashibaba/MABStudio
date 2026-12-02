@@ -77,14 +77,19 @@ def test_initial_prompt_explains_b143_bounds_for_rooftop_shapes():
     assert 'Y=heightを含めない' in guidance
 
 
-def test_initial_prompt_prioritizes_connected_architectural_access():
+def test_initial_prompt_treats_genres_equally_and_conditions_building_guidance():
     guidance=core.INITIAL_GENERATION_GUIDANCE
+    for genre in ('建築', '地形', '宇宙船', '機械', '生物', '彫刻', '複合世界'):
+        assert genre in core.COMMON_SYSTEM_PROMPT
+    assert '建築以外の要求を建築へ置き換えません' in core.COMMON_SYSTEM_PROMPT
+    assert '依頼された形を優先' in guidance
+    assert '形に関係しない装飾や機能を付け足さない' in guidance
     assert '入口のcutを実際の外壁と交差' in guidance
     assert '外部から入口までの床・段差をつなぐ' in guidance
     assert '床と階段で上下階を接続' in guidance
     assert '装飾より入口・動線・採光を優先' in guidance
-    assert '最大24要素まで' in guidance
-    assert 'boxだけで構成せず' in guidance
+    assert '上限24要素内' in guidance
+    assert 'boxだけに偏らず' in guidance
     assert '4つの階が外観から判別' in guidance
 
 
@@ -96,7 +101,7 @@ def test_initial_prompt_limits_small_building_scale_and_solid_obstructions():
     assert '高さを変えた複数段' in guidance
     assert 'bounds.heightはセル数' in guidance
     assert 'Y=heightを含めない' in guidance
-    assert '最大24要素まで' in guidance
+    assert '上限24要素内' in guidance
 
 
 def test_failure_diagnostics_do_not_record_model_content_or_autofix():

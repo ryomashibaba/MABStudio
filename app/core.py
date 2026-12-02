@@ -780,7 +780,7 @@ def expand_generated_canvas_bounds(design: dict) -> tuple[dict, dict] | None:
 
 
 COMMON_SYSTEM_PROMPT = """あなたはMinecraftAIBuilder B143の設計JSON生成器です。
-ユーザーの日本語の建築意図を保持した概念建築を生成します。
+ユーザーが指定した作品の種類と意図を保ち、建築、地形、宇宙船、機械、生物、彫刻、複合世界を同等に扱います。建築以外の要求を建築へ置き換えません。
 出力はB143設計JSONオブジェクト1個のみ。前置き・Markdown・思考過程・解説は不要です。
 必須形式（省略禁止）：
 {"schema":"minecraftaibuilder-b143-building-dsl-v1","id":"lowercase-id","title":"短い題名","brief":"短い説明","designOnly":true,"bounds":{"width":32,"height":24,"depth":32},"elements":[...]}
@@ -796,13 +796,14 @@ Minecraftコマンド、ワールド座標、URLは出力しない。
 """
 
 INITIAL_GENERATION_GUIDANCE = """【初回設計】
-短く完結させるが単純な箱の寄せ集めにしない。通常は18～24要素を使い、最大24要素まで建築意図を表現する。
-最初に建物の外形・階構成・特徴的な屋根や上部構造を決める。正面/側面の壁を巨大な箱1個で済ませず、複数の量塊を段違いに重ね、セットバック、張り出し、庇、柱、塔状コアなどで輪郭に変化をつける。窓・帯・床をまとめすぎて特徴を消さない。
-boxだけで構成せず、意図に合うellipsoidまたはcylinderを少なくとも1要素、主要なシルエットを作る位置に使う。円筒コア、曲面屋根、ドーム、リング状設備など形の意味が分かる造形を優先し、色替えだけを造形差として扱わない。材質数を増やすより形状と凹凸で個性を出す。
-外観のシルエット、建築的特徴、複数階の床と入口を優先する。4階建てなら4つの階が外観から判別できる床線・窓帯・段差を設け、各階を省略しない。
-人が使う建物では、入口のcutを実際の外壁と交差させ、外部から入口までの床・段差をつなぐ。窓も外壁を貫く開口として配置し、必要なら開口にガラスを重ねる。複数階を設ける場合は床と階段で上下階を接続し、柱・設備シャフトを動線として扱わない。要素数に余裕がないときは装飾より入口・動線・採光を優先する。
-「小さな」建物はboundsも控えめにし、幅・奥行12～24、高さ8～18セル程度を目安とする（大きさの指定がなければ32×24×32を避ける）。cutは対象壁の実際の外面を見定め、壁厚を貫通させる。書棚・家具は歩行域を塞ぐ大きな塊にせず、階段は高さを変えた複数段で上下階をつなぐ。特徴的な屋根は厚い全面板にせず、庇や段違いを使う。
-窓列や装飾帯はbox/cut/shellでまとめ、同種の窓を1個ずつ書き並べない。
+依頼された形を優先し、建築、地形、宇宙船、機械、生物、彫刻、複合世界のどれも同じ重みで扱う。短い依頼を勝手に別ジャンルへ変えない。
+主要な輪郭と立体のまとまりを先に決め、単純な箱の寄せ集めや色替えだけで済ませない。詳細な依頼では通常18～24要素を使い、簡潔な依頼では不要な要素を足さず、上限24要素内に収める。
+boxだけに偏らず、意図に合うellipsoidまたはcylinderも使い、凹凸、抜け、重なり、材質の対比で読み取りやすいシルエットを作る。各部を必要に応じてつなぎ、地面や周囲との接点は依頼内容に沿わせる。形に関係しない装飾や機能を付け足さない。
+建築物を求められた場合は、建物の外形・階構成・特徴的な屋根や上部構造を決める。正面/側面の壁を巨大な箱1個で済ませず、複数の量塊を段違いに重ね、セットバック、張り出し、庇、柱、塔状コアなどで輪郭に変化をつける。窓・帯・床をまとめすぎて特徴を消さない。
+建築物では外観のシルエットや建築的特徴を優先し、4階建てなら4つの階が外観から判別できる床線・窓帯・段差を設け、各階を省略しない。
+人が使う建物を求められた場合は、入口のcutを実際の外壁と交差させ、外部から入口までの床・段差をつなぐ。窓も外壁を貫く開口として配置し、必要なら開口にガラスを重ねる。複数階を設ける場合は床と階段で上下階を接続し、柱・設備シャフトを動線として扱わない。要素数に余裕がないときは装飾より入口・動線・採光を優先する。
+小さな建物を求められた場合は、幅・奥行12～24、高さ8～18セル程度を目安にboundsも控えめにする。cutは対象壁の実際の外面を見定め、壁厚を貫通させる。書棚・家具は歩行域を塞ぐ大きな塊にせず、階段は高さを変えた複数段で上下階をつなぐ。特徴的な屋根は厚い全面板にせず、庇や段違いを使う。
+窓列や反復する細部を依頼された場合はbox/cut/shellでまとめ、同種の部品を1個ずつ書き並べない。
 B143のshell制約を守る。boxでshell>0なら3軸すべて size>2*shell、ellipsoidの各radiiとcylinderのradiusはshellより大きくする。初回はshell=0を基本にし、薄い中空壁だけshell=1を使う。shell=2以上は避ける。厚い殻は使わず、必要な厚みは複数のadd要素で表現する。
 すべての座標はbounds内の0始まりローカル座標。boxはorigin+sizeが各bounds以下、ellipsoidはcenter±radiiが0..bounds-1、cylinderは軸方向のorigin+lengthと半径方向の外周がbounds内に収まることを確認する。bounds.heightはセル数なので、屋上部材・アンテナの最高Y座標より大きくし、Y=heightを含めない。
 タイトルは48文字以内、説明は120文字以内、要素IDは24文字以内。
@@ -816,7 +817,7 @@ SYSTEM_PROMPT = COMMON_SYSTEM_PROMPT + INITIAL_GENERATION_GUIDANCE
 # Schema is a transport/output constraint, NOT a replacement for the pinned B143
 # validateDesign/compileDesign/verifyCompiled authority. Some local models cannot
 # generate grammar-constrained JSON; the API wrapper handles explicit 400/422
-# incompatibility below without claiming semantic or architectural success.
+# incompatibility below without claiming semantic or design-quality success.
 B143_JSON_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "required": ["schema", "id", "title", "brief", "designOnly", "bounds", "elements"],
@@ -1579,7 +1580,7 @@ def ask_llm(provider: str, model: str, user_prompt: str, error: str = "",
                     '垂直方向origin±radiusの全域がbounds内に必要。'
                     '既存boundsは' + original_size + '。追加・変更後の全要素が入るように'
                     'boundsを整合させること（width/depth≤128、height≤96、体積≤500000）。'
-                    '不要な既存要素の削除・縮小で隠さず、指定変更と既存建築を保持する。\n')
+                    '不要な既存要素の削除・縮小で問題を隠さず、指定変更と未指定の作品意図を保つ。\n')
         if revision_mode == 'delta':
             task = ('【既存の確定設計を軽量修正】元のB143 JSON全体を書き直さず、'
                     '変更した要素だけを返す。ワールドには実行しない。\n'
@@ -1588,7 +1589,7 @@ def ask_llm(provider: str, model: str, user_prompt: str, error: str = "",
                     'replaceには既存IDの変更後の完全な要素だけ、addには新規要素だけ、'
                     'removeIdsには削除する既存IDだけを書く。'
                     '変更のない既存要素は一切書かない。'
-                    '建物の大きさが必要に応じて変わる場合だけboundsを完全な寸法オブジェクトで指定。'
+                    '作品の大きさが必要に応じて変わる場合だけboundsを完全な寸法オブジェクトで指定。'
                     'title/briefを変える場合だけ指定。'
                     '修正後の全要素がboundsに収まるようにする。'
                     'Studioは幾何形状を自動修理しない。\n'
@@ -1605,9 +1606,9 @@ def ask_llm(provider: str, model: str, user_prompt: str, error: str = "",
             prior = json.dumps(previous_design, ensure_ascii=False, separators=(",", ":"))
             task += "\n修正する前回の設計JSON: " + prior[:12000]
         if revision_mode == 'delta':
-            task += "\n元の建築意図を保ち、指定された差分JSONだけを返してください。"
+            task += "\n未指定の作品意図を保ち、指定された差分JSONだけを返してください。"
         else:
-            task += "\n元の建築意図を保ち、エラーだけ直した完全なJSONを返してください。"
+            task += "\n未指定の作品意図を保ち、エラーだけ直した完全なJSONを返してください。"
     # A compact FIRST proposal must never shrink a previously approved design.
     # Revision candidates can preserve all source elements plus bounded additions;
     # B143 remains the only source/voxel validation authority.

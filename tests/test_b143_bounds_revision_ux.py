@@ -85,6 +85,32 @@ def test_revision_prompt_states_exact_shape_envelope_and_not_retry(monkeypatch):
     assert '既存設計' in prompt
 
 
+@pytest.mark.parametrize('revision_mode', ['full', 'delta'])
+def test_revision_error_prompt_keeps_all_genres_neutral(monkeypatch, revision_mode):
+    seen = []
+    src = _design({'id':'reef', 'shape':'box', 'mode':'add', 'material':'stone',
+                   'origin':[1,1,1], 'size':[10,10,10]})
+    def mock_response(url, payload, timeout, on_progress, cancel):
+        seen.append(payload)
+        content = ({'schema':core.REVISION_DELTA_SCHEMA_ID,
+                    'replace':[dict(src['elements'][0], material='dirt')],
+                    'add':[], 'removeIds':[]}
+                   if revision_mode == 'delta' else src)
+        return {'message':{'content': __import__('json').dumps(content)},
+                'done':True, 'done_reason':'stop'}
+    monkeypatch.setattr(core, '_model_response', mock_response)
+    monkeypatch.setattr(core, '_output_budget', lambda *a:(4000,8192))
+    assert core.ask_llm('Ollama','test-model','refine the tidepool outline',
+                        revision_base=src, revision_mode=revision_mode,
+                        error='B143_OUTSIDE_LOCAL_BOUNDS')
+    task = seen[0]['messages'][1]['content']
+    assert '\u672a\u6307\u5b9a\u306e\u4f5c\u54c1\u610f\u56f3\u3092\u4fdd\u3061' in task
+    assert '\u5efa\u7bc9' not in task
+    assert '\u5efa\u7269\u306e\u5927\u304d\u3055' not in task
+    if revision_mode == 'delta':
+        assert '\u4f5c\u54c1\u306e\u5927\u304d\u3055' in task
+
+
 @pytest.mark.skipif(os.name != 'nt' and not os.getenv('DISPLAY'), reason='Tk needs DISPLAY')
 def test_gui_failed_revision_keeps_approved_snapshot_and_one_model_call(studio_bounds_fixture, monkeypatch):
     app, calls = studio_bounds_fixture
