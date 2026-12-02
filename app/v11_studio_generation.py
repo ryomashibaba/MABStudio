@@ -138,7 +138,7 @@ def prepare_new_request(*, node_exe: str, prompt: str, model: str = MODEL,
     if (code != 0 or prepared.get('schema') != 'r125-studio-new-request-v1' or
             prepared.get('mode') != 'new' or prepared.get('headSha') != V11_HEAD or
             prepared.get('model') != model or prepared.get('briefSha256') != brief_sha or
-            prepared.get('modelPostCount') != 0 or
+            type(prepared.get('modelPostCount')) is not int or prepared['modelPostCount'] != 0 or
             not _is_sha(prepared.get('requestSha256'))):
         raise V11GenerationError('V11_POST_FREE_PREPARATION_FAILED: ' +
                                  str(prepared.get('reason') or 'REQUEST_CONTRACT_MISMATCH'))
@@ -157,7 +157,7 @@ def _studio_new_approval(request: dict) -> str:
             request.get('model') != MODEL or request.get('endpoint') !=
             'http://127.0.0.1:11435/v1/chat/completions' or
             request.get('maxOutputTokens') != 4096 or
-            request.get('modelPostCount') != 0 or
+            type(request.get('modelPostCount')) is not int or request['modelPostCount'] != 0 or
             not _is_sha(request.get('requestSha256')) or
             not _is_sha(request.get('briefSha256'))):
         raise V11GenerationError('STUDIO_NEW_APPROVAL_REQUEST_MISMATCH')
@@ -188,7 +188,7 @@ def validate_source_ready_receipt(receipt: dict, *, request: dict,
         'artStatus': 'NOT_REVIEWED',
     }
     for key, value in expected.items():
-        if receipt.get(key) != value:
+        if type(receipt.get(key)) is not type(value) or receipt[key] != value:
             raise V11GenerationError('V11_RECEIPT_GATE: ' + key)
     if bounded:
         bounded_expected = {
@@ -197,7 +197,7 @@ def validate_source_ready_receipt(receipt: dict, *, request: dict,
             'inferenceMemoryPeakCalibrated': False,
         }
         for key, value in bounded_expected.items():
-            if receipt.get(key) != value:
+            if type(receipt.get(key)) is not type(value) or receipt[key] != value:
                 raise V11GenerationError('V11_BOUNDED_RECEIPT_GATE: ' + key)
         if not _is_sha(receipt.get('resourceEvidenceSha256')):
             raise V11GenerationError('V11_BOUNDED_EVIDENCE_SHA_INVALID')

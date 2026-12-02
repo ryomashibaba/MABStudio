@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -14,6 +15,50 @@ from app.v11_studio_generation import (
 from app.examples import example_library
 
 
+# These two tests deliberately access the real PRIVATE checkout, but prepare
+# only; ordinary CI must not depend on user-specific paths or runtime state.
+private_prepare = pytest.mark.skipif(
+    os.environ.get('MAB_TEST_PRIVATE_PREPARE') != '1',
+    reason='Opt-in Windows PRIVATE POST-free preparation only')
+
+
+@pytest.fixture
+def offline_v11(tmp_path, monkeypatch):
+    """Isolate legacy orchestration tests; no actual Git or model process."""
+    import app.v11_studio_generation as bridge
+    monkeypatch.setenv('LOCALAPPDATA', str(tmp_path))
+    repo = bridge.default_v11_repo()
+    script = repo / 'scripts' / 'r125-local-architecture-plan-owned.mjs'
+    script.parent.mkdir(parents=True)
+    script.write_text('// fixture only', encoding='utf-8')
+    private = bridge.default_private_module()
+    private.parent.mkdir(parents=True)
+    private.write_text('// fixture only', encoding='utf-8')
+    strata = bridge.default_strata_repo()
+    strata.mkdir(parents=True)
+    for relative in ('Programs/Python/Python313/python.exe', 'Programs/Ollama/ollama.exe'):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'fixture, never executable')
+
+    def git_only(argv, **kwargs):
+        assert argv[:3] == ['git', '-C', str(repo.resolve())]
+        suffix = tuple(argv[3:])
+        outputs = {('rev-parse', 'HEAD'): bridge.V11_HEAD,
+                   ('branch', '--show-current'): bridge.V11_BRANCH,
+                   ('status', '--porcelain=v1', '--untracked-files=normal'): ''}
+        assert suffix in outputs
+        return SimpleNamespace(stdout=outputs[suffix])
+
+    monkeypatch.setattr(bridge.subprocess, 'run', git_only)
+    # An offline test must explicitly provide a simulated runner reply.
+    monkeypatch.setattr(bridge, '_run_json',
+                        lambda *a, **k: pytest.fail('Unexpected runner invocation'))
+    return repo
+
+
+@pytest.mark.private_prepare
+@private_prepare
 def test_exact_head_post_free_studio_request_preparation():
     from app.core import node_binary
 
@@ -32,11 +77,8 @@ def test_exact_head_post_free_studio_request_preparation():
     assert not out_dir.exists()
 
 
-def test_only_settled_source_ready_receipt_is_accepted():
-    with tempfile.TemporaryDirectory(
-            prefix='v11-studio-receipt-',
-            dir=Path(default_private_module()).parents[1]) as temp:
-        _assert_receipt_gates(Path(temp))
+def test_only_settled_source_ready_receipt_is_accepted(tmp_path):
+    _assert_receipt_gates(tmp_path)
 
 
 def _assert_receipt_gates(tmp_path):
@@ -62,7 +104,9 @@ def _assert_receipt_gates(tmp_path):
     for key, value in (('status', 'HOLD'), ('modelPostCount', 0),
                        ('modelDigest', 'f' * 64),
                        ('unloadConfirmed', False), ('projectLockReleased', False),
-                       ('sourceVerified', False), ('worldWrites', 1)):
+                       ('sourceVerified', False), ('worldWrites', 1),
+                       ('modelPostCount', True), ('automaticRetries', False),
+                       ('unloadConfirmed', 1), ('worldWrites', False)):
         bad = dict(ready, **{key: value})
         with pytest.raises(V11GenerationError):
             validate_source_ready_receipt(bad, request=request, out_dir=tmp_path)
@@ -88,7 +132,7 @@ def test_studio_new_action_routes_to_v11_without_legacy_llm(monkeypatch):
     assert routed == [('日本語の建築依頼です。', MODEL)]
 
 
-def test_offline_orchestration_invokes_v11_entry_and_receipt_gate(monkeypatch):
+def test_offline_orchestration_invokes_v11_entry_and_receipt_gate(monkeypatch, offline_v11):
     import app.v11_studio_generation as bridge
 
     prompt = '日本語で小さな図書館を設計してください。'
@@ -149,6 +193,8 @@ def test_offline_orchestration_invokes_v11_entry_and_receipt_gate(monkeypatch):
     assert run_dir.parent.name.startswith('v11-studio-orchestration-')
 
 
+@pytest.mark.private_prepare
+@private_prepare
 def test_each_japanese_generate_action_gets_its_own_exact_approval():
     from app.core import node_binary
 
@@ -177,7 +223,7 @@ def test_each_japanese_generate_action_gets_its_own_exact_approval():
     assert approvals[0].endswith(V11_HEAD) and approvals[1].endswith(V11_HEAD)
 
 
-def test_cancel_after_post_free_preparation_starts_no_v11_post(monkeypatch):
+def test_cancel_after_post_free_preparation_starts_no_v11_post(monkeypatch, offline_v11):
     import threading
     import app.v11_studio_generation as bridge
 
@@ -205,7 +251,7 @@ def test_cancel_after_post_free_preparation_starts_no_v11_post(monkeypatch):
     assert calls == []
 
 
-def test_bounded_studio_mode_uses_bounded_cli_and_unproven_receipt(monkeypatch):
+def test_bounded_studio_mode_uses_bounded_cli_and_unproven_receipt(monkeypatch, offline_v11):
     import app.v11_studio_generation as bridge
 
     prompt = '水辺に小さな観測資料館を設計してください。'
@@ -319,7 +365,7 @@ def test_completed_v11_run_enters_existing_source_candidate_path(monkeypatch):
     assert studio.pending_revision['v11Run']['sourceSha256'] == 'a' * 64
 
 
-def test_offline_runner_receipt_reaches_real_v11_source_reader(monkeypatch):
+def test_offline_runner_receipt_reaches_real_v11_source_reader(monkeypatch, tmp_path):
     import app.main as main
     from app.v11_source_import import read_external_b143_source
 
@@ -350,8 +396,7 @@ def test_offline_runner_receipt_reaches_real_v11_source_reader(monkeypatch):
     }
 
     with tempfile.TemporaryDirectory(
-            prefix='v11-studio-source-import-',
-            dir=Path(default_private_module()).parents[1]) as temp:
+            prefix='v11-studio-source-import-', dir=tmp_path) as temp:
         run_dir = Path(temp)
         (run_dir / 'REQUEST_ORIGINAL.txt').write_bytes(prompt_raw)
         (run_dir / 'MODEL_RESPONSE_ORIGINAL.txt').write_bytes(original_raw)
