@@ -26,7 +26,7 @@ SCHEMA = 'mab-studio-education-placement-v1'
 # therefore cannot grant authority to change a Minecraft world.
 FORMAL_ART_ADOPTION_VERIFIED = False
 ART_ADOPTION_HOLD = '正式ART採用の確認記録がありません。Studioの承認・保存だけでは施工できません'
-BUILD_BRIDGE_SHA256 = 'f6e05c03e2802b39336151aed386aa5c0a83ada2b00f24dd9902e7929f0a033b'
+BUILD_BRIDGE_SHA256 = '89f61542ac11eac182b1277316312c16e9aa7b3c6deee749f2c7248fb56d6ab1'
 MAX_OUTPUT_LINE = 16_384
 
 

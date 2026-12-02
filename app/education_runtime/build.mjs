@@ -103,12 +103,25 @@ function mergeCuboids(primitives, axes) {
   });
 }
 const AXIS_ORDERS=[[0,2,1],[0,1,2],[2,0,1],[2,1,0],[1,0,2],[1,2,0]];
-function slabHeight(s){
-  const area=(s.hi[0]-s.lo[0]+1)*(s.hi[2]-s.lo[2]+1);
-  return Math.max(1,Math.floor(MAX_FILL/area));
+function slabPartition(s){
+  const dims=s.hi.map((v,i)=>v-s.lo[i]+1);
+  const volume=dims[0]*dims[1]*dims[2];
+  // Preserve the original Y-first tie-break. Any orthogonal slab must fit
+  // the command volume limit; prefer the axis that needs the fewest slabs.
+  let best=null;
+  for(const axis of [1,0,2]){
+    const area=volume/dims[axis];
+    const step=Math.floor(MAX_FILL/area);
+    if(step<1)continue;
+    const count=Math.ceil(dims[axis]/step);
+    if(best===null||count<best.count)best={axis,area,step,count};
+    if(count===Math.ceil(volume/MAX_FILL))break;
+  }
+  if(best===null)fail('FILL_PARTITION');
+  return best;
 }
 function commandCount(boxes){
-  return boxes.reduce((n,s)=>n+Math.ceil((s.hi[1]-s.lo[1]+1)/slabHeight(s)),0);
+  return boxes.reduce((n,s)=>n+slabPartition(s).count,0);
 }
 
 /** Select the fewest exact fill/setblock commands from six greedy axis orders.
@@ -129,11 +142,13 @@ export function plan(p) {
   const commands=[],origin=p.origin;
   let blocks=0;
   for(const s of best){
-    const area=(s.hi[0]-s.lo[0]+1)*(s.hi[2]-s.lo[2]+1),height=slabHeight(s);
-    for(let y=s.lo[1];y<=s.hi[1];y+=height){
-      const y2=Math.min(s.hi[1],y+height-1),n=area*(y2-y+1);
-      const a=[origin.x+s.lo[0],origin.y+y,origin.z+s.lo[2]];
-      const b=[origin.x+s.hi[0],origin.y+y2,origin.z+s.hi[2]];
+    const {axis,area,step}=slabPartition(s);
+    const offset=[origin.x,origin.y,origin.z];
+    for(let start=s.lo[axis];start<=s.hi[axis];start+=step){
+      const end=Math.min(s.hi[axis],start+step-1),n=area*(end-start+1);
+      const a=s.lo.map((v,i)=>offset[i]+(i===axis?start:v));
+      const b=s.hi.map((v,i)=>offset[i]+(i===axis?end:v));
+      if(n<1||n>MAX_FILL)fail('FILL_VOLUME');
       const block=MATERIALS[s.m];
       const command=n===1 ? `setblock ${a.join(' ')} ${block}` :
         `fill ${a.join(' ')} ${b.join(' ')} ${block}`;

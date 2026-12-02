@@ -100,3 +100,30 @@ for line in sys.stdin:
         assert session.process.poll() is None
     finally:
         session.close()
+
+def test_large_fill_uses_best_slab_axis_without_changing_cells(tmp_path):
+    cells = [[x,y,z,0,y//5] for x in range(128) for y in range(12) for z in range(100)]
+    data = payload()
+    data.update(primitives=cells, voxels=len(cells))
+    file = tmp_path/'wide.json'
+    file.write_text(json.dumps(data), encoding='utf-8')
+    script = """import {plan} from './app/education_runtime/build.mjs';
+import fs from 'node:fs';
+console.log(JSON.stringify(plan(JSON.parse(fs.readFileSync(process.argv[1],'utf8')))));"""
+    root = bridge_path().parents[2]
+    result = subprocess.run(['node','--input-type=module','-e',script,str(file)],
+                            cwd=root,capture_output=True,text=True,check=True)
+    plan = json.loads(result.stdout)
+    assert len(plan['commands']) == 5
+    expected = {(x+20,y+65,z-30) for x,y,z,_,_ in cells}
+    for entry in plan['commands']:
+        command = entry['command'].split()
+        assert command[0] == 'fill'
+        assert command[-1] == 'minecraft:stone'
+        lo,hi = [int(v) for v in command[1:4]], [int(v) for v in command[4:7]]
+        placed = {(x,y,z) for x in range(lo[0],hi[0]+1)
+                  for y in range(lo[1],hi[1]+1) for z in range(lo[2],hi[2]+1)}
+        assert len(placed) == entry['blocks'] <= 32768
+        assert placed <= expected
+        expected -= placed
+    assert not expected
