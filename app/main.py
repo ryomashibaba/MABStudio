@@ -1983,14 +1983,19 @@ class Studio(tk.Tk):
                 ttk.Label(body, text=(provider + '：モデル情報未取得。' + note)
                           if note else provider + '：利用可能なモデル一覧は空です。',
                           wraplength=850).pack(fill='x', pady=(0, 6))
+            if rows and not any(row['baseline'] for row in rows):
+                ttk.Label(body, text='現行の品質比較基準 Qwen3:14B（Ollama）はこの一覧にありません。'
+                          '別モデルの選択は設定のみで、汎用生成の動作保証ではありません。',
+                          wraplength=850).pack(fill='x', pady=(0, 6))
             table_frame = ttk.Frame(body)
             table_frame.pack(fill='both', expand=True)
-            columns = ('name', 'size', 'parameters', 'quantization', 'route', 'comparison')
+            columns = ('name', 'size', 'ram', 'comparison', 'route', 'parameters', 'quantization')
             table = ttk.Treeview(table_frame, columns=columns, show='headings',
                                  selectmode='browse')
             for column, title, width in zip(columns,
-                    ('モデル', '容量 GiB', 'パラメータ', '量子化', '汎用実行', '容量の比較'),
-                    (180, 85, 95, 85, 195, 270)):
+                    ('モデル', '容量 GiB', 'RAMとの比較', 'NVIDIA VRAMとの比較',
+                     '汎用実行', 'パラメータ', '量子化'),
+                    (180, 85, 225, 250, 195, 95, 85)):
                 table.heading(column, text=title)
                 table.column(column, width=width, stretch=False)
             vs = ttk.Scrollbar(table_frame, orient='vertical', command=table.yview)
@@ -2005,8 +2010,8 @@ class Studio(tk.Tk):
                 size = row['sizeBytes']
                 table.insert('', 'end', iid=str(index), values=(
                     row['name'], f'{size/GIB:.1f}' if size is not None else '不明',
-                    row['parameters'] or '不明', row['quantization'] or '不明',
-                    row['route'], row['comparison']))
+                    row['ramComparison'], row['comparison'], row['route'],
+                    row['parameters'] or '不明', row['quantization'] or '不明'))
                 if row['name'] == self.model.get().strip():
                     table.selection_set(str(index))
                     table.see(str(index))

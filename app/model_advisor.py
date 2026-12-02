@@ -74,11 +74,41 @@ def default_installed_model(provider, names):
     return BASELINE if provider == 'Ollama' and BASELINE in names else ''
 
 
+def _memory_bytes(value):
+    return value if type(value) is int and value >= 0 else None
+
+
+def _capacity_pair(total, free):
+    total, free = _memory_bytes(total), _memory_bytes(free)
+    if total == 0:
+        total = None
+    if total is not None and free is not None and free > total:
+        free = None
+    return total, free
+
+
+def _ram_comparison(size, total, free):
+    if size is None:
+        return '比較不可'
+    if total is not None and size > total:
+        return '容量 > RAM総量'
+    if free is None:
+        return '空きRAM不明'
+    difference = free - size
+    if difference < 0:
+        return f'空きRAMより {-difference/GIB:.1f} GiB大'
+    return f'空きRAMとの差 +{difference/GIB:.1f} GiB（動作未保証）'
+
+
 def compare_models(provider, catalog, hardware):
     """Compare disk bytes with observed memory only; never predict fit or quality."""
     devices = hardware.get('nvidiaDevices') or []
-    max_total = max((d['totalBytes'] for d in devices), default=None)
-    max_free = max((d['freeBytes'] for d in devices), default=None)
+    capacities = [_capacity_pair(d.get('totalBytes'), d.get('freeBytes'))
+                  for d in devices]
+    max_total = max((total for total, _ in capacities if total is not None), default=None)
+    max_free = max((free for total, free in capacities
+                    if total is not None and free is not None), default=None)
+    ram_total, ram_free = _capacity_pair(hardware.get('ramTotal'), hardware.get('ramFree'))
     rows = []
     for name, entry in catalog.items():
         size = entry.get('sizeBytes')
@@ -89,6 +119,8 @@ def compare_models(provider, catalog, hardware):
             comparison = '比較不可'
         elif size > max_total:
             comparison = 'ファイル容量 > 単体GPU総VRAM'
+        elif max_free is None:
+            comparison = '空きVRAM不明'
         elif size > max_free:
             comparison = 'ファイル容量 > 現在の単体GPU空きVRAM'
         else:
@@ -96,7 +128,8 @@ def compare_models(provider, catalog, hardware):
         rows.append(dict(name=name, sizeBytes=size, parameters=entry.get('parameters'),
             quantization=entry.get('quantization'), baseline=baseline,
             route='現行実行候補（タグ一致のみ）' if baseline else '汎用実行未対応・品質未測定',
-            comparison=comparison))
+            comparison=comparison,
+            ramComparison=_ram_comparison(size, ram_total, ram_free)))
     return sorted(rows, key=lambda r: (not r['baseline'], r['sizeBytes'] is None,
                                       r['sizeBytes'] or 0, r['name']))
 
@@ -110,6 +143,7 @@ def hardware_text(hardware):
         lines.append(f"NVIDIA GPU {d['index']}: VRAM 総量 {fmt(d['totalBytes'])} / 空き {fmt(d['freeBytes'])}")
     if not devices:
         lines.append('NVIDIA VRAM情報なし（他社GPU・CPU動作の可否は不明）')
-    lines.append('モデルファイル容量と必要メモリは別です。KVキャッシュ・実行時領域・CPUオフロード等は未測定。')
+    lines.append('RAMとVRAMは別々の容量比較です。足し合わせた動作判定はしません。')
+    lines.append('ファイル容量との差は余裕メモリの推定ではありません。KVキャッシュ・実行時領域・CPUオフロード等は未測定。')
     lines.append('Qwen3:14Bを品質比較の基準とし、速度・品質は真正生成で比較します。モデルの自動ロードは行いません。')
     return '\n'.join(lines)

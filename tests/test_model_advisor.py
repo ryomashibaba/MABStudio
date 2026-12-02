@@ -42,6 +42,37 @@ class AdvisorTests(unittest.TestCase):
         self.assertFalse(row['baseline'])
         self.assertEqual(row['comparison'],'比較不可')
 
+    def test_cpu_only_compares_ram_without_claiming_gpu_fit(self):
+        rows = compare_models('Ollama', {
+            'small': dict(sizeBytes=4*GIB), 'qwen3:14b': dict(sizeBytes=9*GIB),
+            'large': dict(sizeBytes=20*GIB), 'unknown': {}},
+            dict(ramTotal=16*GIB, ramFree=6*GIB))
+        by_name = {row['name']: row for row in rows}
+        self.assertEqual(by_name['small']['ramComparison'], '空きRAMとの差 +2.0 GiB（動作未保証）')
+        self.assertEqual(by_name['qwen3:14b']['ramComparison'], '空きRAMより 3.0 GiB大')
+        self.assertEqual(by_name['large']['ramComparison'], '容量 > RAM総量')
+        self.assertEqual(by_name['unknown']['ramComparison'], '比較不可')
+        self.assertTrue(all(row['comparison'] == '比較不可' for row in rows))
+        self.assertEqual(rows[0]['name'], 'qwen3:14b')
+
+    def test_ram_and_vram_not_combined(self):
+        row = compare_models('Ollama', {'large': dict(sizeBytes=10*GIB)},
+            dict(ramTotal=8*GIB, ramFree=7*GIB,
+                 nvidiaDevices=[dict(totalBytes=8*GIB, freeBytes=7*GIB)]))[0]
+        self.assertEqual(row['ramComparison'], '容量 > RAM総量')
+        self.assertIn('> 単体GPU総VRAM', row['comparison'])
+        self.assertFalse(row['baseline'])
+
+    def test_missing_and_invalid_memory_values_remain_unknown(self):
+        catalog = {'model': dict(sizeBytes=GIB)}
+        for hw in ({}, dict(ramTotal=8*GIB, ramFree=True),
+                   dict(ramTotal=8*GIB, ramFree=9*GIB)):
+            row = compare_models('Ollama', catalog, hw)[0]
+            self.assertEqual(row['ramComparison'], '空きRAM不明')
+        row = compare_models('Ollama', catalog,
+            dict(nvidiaDevices=[dict(totalBytes=8*GIB, freeBytes=None)]))[0]
+        self.assertEqual(row['comparison'], '空きVRAM不明')
+
     def test_readonly_probe_no_gpu(self):
         with patch('app.model_advisor.memory_snapshot',return_value=(32*GIB,12*GIB)), \
              patch('app.model_advisor.shutil.which',return_value=None), \
