@@ -46,8 +46,8 @@ def test_export_button_saves_active_approved_design_not_old_latest_file(studio,m
     assert json.loads(output.read_text(encoding='utf-8'))==app.design
     assert notices
     assert 'アプリ内履歴とは別' in dialogs[0]['title']
-    assert '建築履歴とは別のファイル' in notices[0][1]
-    assert '建築履歴に自動保存' in notices[0][1]
+    assert '作品履歴とは別のファイル' in notices[0][1]
+    assert '作品履歴に自動保存' in notices[0][1]
     assert app.history.head()['worldWrites']==0
 
 

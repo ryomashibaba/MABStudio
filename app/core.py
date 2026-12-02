@@ -1723,5 +1723,5 @@ def ask_llm(provider: str, model: str, user_prompt: str, error: str = "",
             on_metadata(receipt)
         if on_progress is not None:
             on_progress('AI設計のタイトル/説明のみB143形式へ調整しました。'
-                        '建物形状は変更していません（SOURCE未検証）')
+                        '作品形状は変更していません（SOURCE未検証）')
     return repaired

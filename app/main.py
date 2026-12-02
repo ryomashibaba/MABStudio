@@ -61,7 +61,7 @@ class Studio(tk.Tk):
     def __init__(self):
         enable_windows_dpi_awareness()
         super().__init__()
-        self.title('MAB Studio — Minecraft Education 建築AI')
+        self.title('MAB Studio — Minecraft作品AI')
         if os.environ.get('MAB_STUDIO_ONE_CLICK_FALLBACK') == '1':
             self.title('MAB Studio — 安全プレビュー（軽量3D・ネイティブ準備未完了）')
         self.geometry('1210x880')
@@ -161,14 +161,14 @@ class Studio(tk.Tk):
         if has_draft or has_failed or has_ai_request:
             notes = []
             if has_draft:
-                notes.append('未承認の建築案の画面は閉じます。'
+                notes.append('未承認の作品案の画面は閉じます。'
                              + ('未保存の案は終了すると失われます。' if has_unsaved_draft
                                 else '保存済み案は次回の起動時に再開できます。'))
             if has_failed:
                 notes.append('検証不合格のAI案も終了すると失われます。')
             if has_ai_request:
                 notes.append('進行中のAI要求はキャンセルされ、回答は採用されません。')
-            notes.append('承認済みの建築と保存履歴は変更しません。')
+                notes.append('承認済みの作品と保存履歴は変更しません。')
             notes.append('終了しますか？')
             if not messagebox.askyesno('未保存の作業を破棄して終了',
                                        '\n'.join(notes), parent=self):
@@ -633,7 +633,7 @@ class Studio(tk.Tk):
             command=self.execute_approved_generic, state='disabled',
             style='Primary.TButton')
         self.generic_execute_btn.pack(fill='x', pady=(0, 3))
-        self.generate_btn = ttk.Button(self._extra_creation.content, text='建築専用の新規設計（従来版）',
+        self.generate_btn = ttk.Button(self._extra_creation.content, text='ローカルLLMで新規作品（従来版）',
                                        command=lambda: self._run_extra_creation(self.generate))
         self.generate_btn.pack(fill='x', pady=(0, 3))
         self.generic_terrain_enabled = tk.BooleanVar(value=False)
@@ -675,7 +675,7 @@ class Studio(tk.Tk):
             command=lambda: self._run_extra_creation(self.open_saved_unapproved_draft), style='Quiet.TButton')
         self.open_draft_btn.pack(fill='x', pady=(3, 0))
         self.v11_ready_btn = ttk.Button(
-            self._extra_creation.content, text='V11の新しい建築案を確認',
+            self._extra_creation.content, text='V11汎用生成の新しい作品を確認',
             command=lambda: self._run_extra_creation(self.import_latest_v11_source), style='Quiet.TButton')
         # Only appears when a producer has published a compatible SOURCE;
         # it is never accepted as a saved project without a separate click.
@@ -826,10 +826,10 @@ class Studio(tk.Tk):
         self._section_hint = ttk.Label(sectionbar, text='表示のみ・SOURCE不変',
                                        style='Muted.TLabel')
         self.section_scale.configure(state='disabled')
-        self.caption = tk.StringVar(value='建築のプレビューがここに表示されます')
+        self.caption = tk.StringVar(value='作品のプレビューがここに表示されます')
         ttk.Separator(left).pack(fill='x', pady=(8, 6))
         ttk.Label(left, text='対象・処理結果', style='Muted.TLabel').pack(anchor='w')
-        self._assistant_caption_text = tk.StringVar(value='建築のプレビューがここに表示されます')
+        self._assistant_caption_text = tk.StringVar(value='作品のプレビューがここに表示されます')
         self._assistant_caption = ttk.Label(left, textvariable=self._assistant_caption_text,
                                              style='Muted.TLabel', wraplength=320,
                                              justify='left')
@@ -862,7 +862,7 @@ class Studio(tk.Tk):
         advanced.pack(fill='both', expand=True)
         ttk.Label(advanced, text='エンジン管理・地形・Education',
                   style='Section.TLabel').pack(anchor='w')
-        ttk.Label(advanced, text='普段の建築には不要です。SOURCE検証とワールド保護条件は変更しません。',
+        ttk.Label(advanced, text='通常の作品生成には不要です。SOURCE検証とワールド保護条件は変更しません。',
                   style='Muted.TLabel').pack(anchor='w', pady=(3, 14))
         self.engine_state = tk.StringVar(value='エンジンを確認中')
         ttk.Label(advanced, text='MABエンジン', style='Section.TLabel').pack(anchor='w')
@@ -1076,14 +1076,14 @@ class Studio(tk.Tk):
                 self._refresh_view()
                 self._refresh_buttons()
                 self.export_btn.configure(state='normal')
-                self.caption.set('前回の建築「'+self.design['title']+'」をSOURCE再検証して復元（ワールド未変更）')
+                self.caption.set('前回の作品「'+self.design['title']+'」をSOURCE再検証して復元（ワールド未変更）')
             # The draft offer depends on a readable approved-history HEAD.
             # A failed restore already explains the problem; do not open a
             # second modal or miscount a corrupt history as a corrupt draft.
             if problem is None:
                 self._offer_saved_unapproved_draft()
             self.refresh_models()
-        self._start('前回のSOURCE建築を安全に再開中（推論・施工なし）', work, done, quiet=True)
+        self._start('前回のSOURCE作品を安全に再開中（推論・施工なし）', work, done, quiet=True)
 
     def _offer_saved_unapproved_draft(self):
         """Offer saved proposals after approved-session restore has completed."""
@@ -1194,7 +1194,7 @@ class Studio(tk.Tk):
             if metadata['draftKind'] == 'revision':
                 if (head is None or metadata.get('parentId') != head_id
                         or metadata.get('parentGeometrySha256') != head['geometrySha256']):
-                    raise StudioError('修正案の承認済み基準建築が一致しません。復元をHOLDしました')
+                    raise StudioError('修正案の承認済み基準作品が一致しません。復元をHOLDしました')
                 before = run_bridge(engine, head['design'])
                 if (before['sourceSha256'] != head['sourceSha256'] or
                         before['geometrySha256'] != head['geometrySha256']):
@@ -1238,7 +1238,7 @@ class Studio(tk.Tk):
             self.view_mode.set('修正案（未承認）')
             self._refresh_view()
             self._refresh_buttons()
-            self.caption.set(('保存済みの未承認' + ('修正案' if kind == 'revision' else '建築案')
+            self.caption.set(('保存済みの未承認' + ('修正案' if kind == 'revision' else '作品案')
                               + '「' + str(design.get('title', ''))[:80]
                               + '」を復元。承認されていません。'))
             self.status.set('SOURCE・3D形状・固定B143・承認済みHEADを照合済み。履歴とワールドは未変更です。')
@@ -2974,7 +2974,7 @@ class Studio(tk.Tk):
             dimensions = ', '.join(
                 f'{axis} {change["before"]}→{change["after"]}'
                 for axis, change in report['changes'].items())
-            note = ('SOURCEの建築範囲のみ自動補正（' + dimensions +
+            note = ('SOURCEの作品範囲のみ自動補正（' + dimensions +
                     '）。要素を変えず固定B143で再検証済み。')
             return candidate, scene, note
 
@@ -3153,7 +3153,7 @@ class Studio(tk.Tk):
             messagebox.showwarning('未承認の修正案', '先に修正案を承認または却下してください。')
             return
         if self.prompt_mode.get() != 'new':
-            messagebox.showinfo('新規設計', '建築専用の新規設計は「新しい作品」を選んでください。修正は修正ボタンを使ってください。')
+            messagebox.showinfo('新規作品', '新しい作品を作るには「新しい作品」を選んでください。修正は修正ボタンを使ってください。')
             return
         prompt = self.prompt.get('1.0', 'end').strip()
         provider = self.llm_provider.get()
@@ -3166,13 +3166,13 @@ class Studio(tk.Tk):
             return
         if provider != 'Ollama' or model != V11_STUDIO_MODEL:
             messagebox.showwarning('V11新規生成のモデル設定',
-                '建築専用の新規設計はV11の承認・監視付き入口を使います。'
+                '新規作品はV11の承認・監視付き入口を使います。'
                 'Ollama / qwen3:14b を選択してください。')
             return
         self._generate_v11_studio_new(prompt, model)
 
     def _generate_v11_studio_new(self, prompt, model):
-        """Route every Studio new-building action through the pinned V11 owner.
+        """Route every Studio new-work action through the pinned V11 owner.
 
         There is deliberately no fallback to ask_llm/direct Ollama here.
         Revision remains a separate, later integration path.
@@ -3185,7 +3185,7 @@ class Studio(tk.Tk):
             previous = self.history.head()
             expected_head_id = previous['revisionId'] if previous else None
         except (StudioError, OSError, ValueError) as exc:
-            messagebox.showerror('建築履歴の保護',
+            messagebox.showerror('作品履歴の保護',
                 '現在の保存履歴を確認できないため生成を開始しません: ' + str(exc))
             return
         if not self._confirm_replace_failed_generation():
@@ -3248,12 +3248,12 @@ class Studio(tk.Tk):
                                   source_note=''):
         """Present B143-verified new design without silently persisting it.
 
-        Initial buildings and repairs share this explicit approval step.
-        The currently approved building, output files and history stay intact.
+        Initial works and repairs share this explicit approval step.
+        The currently approved work, output files and history stay intact.
         """
         head = self.history.head()
         if (head['revisionId'] if head else None) != expected_head_id:
-            raise StudioError('建築履歴を保護: 別の操作で保存履歴が変わりました。AI生成案は採用しません')
+            raise StudioError('作品履歴を保護: 別の操作で保存履歴が変わりました。AI生成案は採用しません')
         self.failed_generation = None
         self.edit_scope = None
         self._update_edit_scope_label()
@@ -3351,7 +3351,7 @@ class Studio(tk.Tk):
             existing = self.history.head()
             expected_head_id = existing['revisionId'] if existing else None
         except (StudioError, OSError, ValueError) as exc:
-            messagebox.showerror('建築履歴の保護', '現在の保存履歴を確認できないためサンプルを開けません: '+str(exc))
+            messagebox.showerror('作品履歴の保護', '現在の保存履歴を確認できないためサンプルを開けません: '+str(exc))
             return
         if not self._confirm_replace_failed_generation():
             return
@@ -3845,7 +3845,7 @@ class Studio(tk.Tk):
                 messagebox.showinfo('保存済み設計', '安全に読み出せる保存済み設計はありません。')
                 return
             dialog=tk.Toplevel(self)
-            dialog.title('過去の建築一覧 — SOURCE履歴のみ')
+            dialog.title('過去の作品一覧 — SOURCE履歴のみ')
             dialog.geometry('760x420')
             dialog.transient(self)
             dialog.grab_set()
@@ -3856,7 +3856,7 @@ class Studio(tk.Tk):
             frame.columnconfigure(0,weight=1)
             frame.rowconfigure(0,weight=1)
             table=ttk.Treeview(frame,columns=('title','operation','revision'),show='headings',selectmode='browse')
-            for name,width,label in [('title',390,'建築名'),('operation',100,'履歴種類'),('revision',190,'履歴ID')]:
+            for name,width,label in [('title',390,'作品名'),('operation',100,'履歴種類'),('revision',190,'履歴ID')]:
                 table.heading(name,text=label)
                 table.column(name,width=width)
             bar=ttk.Scrollbar(frame,orient='vertical',command=table.yview)
@@ -3882,7 +3882,7 @@ class Studio(tk.Tk):
             ttk.Button(buttons,text='選択した設計を開く',command=select).pack(side='left')
             ttk.Button(buttons,text='キャンセル',command=dialog.destroy).pack(side='right')
             table.bind('<Double-1>',select)
-        self._start('過去の建築履歴を読み込み中（ワールド操作なし）',
+        self._start('過去の作品履歴を読み込み中（ワールド操作なし）',
                     lambda:self.history.list_saved(),done)
 
     def _open_saved_revision(self, revision_id: str):
@@ -4020,11 +4020,11 @@ class Studio(tk.Tk):
             if draft:
                 messagebox.showinfo('未承認案のSOURCEを書き出しました',
                     '保存先: '+str(path)+'\n\n再起動後は「V11のSOURCE/成果物JSONを読み込む」で未承認案として開けます。'
-                    '\n建築履歴への登録と施工には承認が必要です。')
+                    '\n作品履歴への登録とMinecraft施工には承認が必要です。')
                 return
             messagebox.showinfo('SOURCE JSON保存完了',
-                '保存先: '+str(path)+'\n\nこれはSOURCE JSONの書き出しです。アプリ内の建築履歴とは別のファイルです。'
-                '\n承認した修正案は建築履歴に自動保存されます。Minecraft施工許可やワールドの復元にはなりません。')
+                '保存先: '+str(path)+'\n\nこれはSOURCE JSONの書き出しです。アプリ内の作品履歴とは別のファイルです。'
+                '\n承認した修正案は作品履歴に自動保存されます。Minecraft施工許可やワールドの復元にはなりません。')
         self._start(label+'の設計をSOURCE再検証してJSON保存',work,done)
 
 

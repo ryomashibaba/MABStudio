@@ -58,6 +58,9 @@ def test_generic_work_review_uses_category_neutral_controls(studio, monkeypatch)
     scene = _scene(generated)
     monkeypatch.setattr(studio_main, 'run_bridge', lambda _, design: _scene(design))
     hint = app._b143_prompt_context_label.cget('text')
+    assert app.title() == 'MAB Studio — Minecraft作品AI'
+    assert app.generate_btn.cget('text') == 'ローカルLLMで新規作品（従来版）'
+    assert app.v11_ready_btn.cget('text') == 'V11汎用生成の新しい作品を確認'
     for genre in ('建築', '地形', '宇宙船', '機械', '生物', '彫刻', '複合世界'):
         assert genre in hint
     assert app.sample_btn.cget('text') == 'AIなしで建築サンプルを見る'
