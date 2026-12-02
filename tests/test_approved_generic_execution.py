@@ -7,13 +7,11 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 from app.generic_generation import generic_hold_message
+from app.revisions import assert_prepared_edit_scope
+from app.core import StudioError
 
 V11_ENGINE_SHA = 'e' * 40
 GENERIC_AUTHORING_MODE = 'generic'
-
-
-class StudioError(Exception):
-    pass
 
 
 node_binary = Mock(return_value='node')
@@ -25,7 +23,7 @@ def load_method():
     path = Path(__file__).resolve().parents[1] / 'app' / 'main.py'
     tree = ast.parse(path.read_text(encoding='utf-8-sig'), filename=str(path))
     studio = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'Studio')
-    names = {'execute_approved_generic', '_check_generic_terrain_context'}
+    names = {'execute_approved_generic', '_check_generic_terrain_context', '_check_generic_scope'}
     methods = [n for n in studio.body if isinstance(n, ast.FunctionDef) and n.name in names]
     if {n.name for n in methods} != names:
         raise AssertionError('Expected production methods missing')
@@ -54,6 +52,7 @@ class ExecutionTests(unittest.TestCase):
         s.status = Mock()
         s.pending_revision = None
         s.terrain = None
+        s.edit_scope = None
         s._coords = Mock(return_value=(1, 2, 3))
         s._generic_prepared_request = dict(requestSha256=self.sha, studioExpectedHead=None,
             studioExpectedHeadSnapshotSha256=None, mode='creation', outDir=str(self.out),
@@ -159,7 +158,8 @@ class ExecutionTests(unittest.TestCase):
         s.design = h['design']
         s.scene = dict(sourceSha256='source', geometrySha256='geo')
         p.update(mode='revision', studioExpectedHead='r', studioExpectedHeadSnapshotSha256='snap',
-                 studioParentId='r', previousSourceSha256='source', previousGeometrySha256='geo')
+                 studioParentId='r', previousSourceSha256='source', previousGeometrySha256='geo',
+                 studioEditScope=None)
         return p
 
     def test_saved_revision(self):
@@ -171,6 +171,15 @@ class ExecutionTests(unittest.TestCase):
         done(work())
         run_bridge.assert_called_once()
         self.s.accept_prepared_generic.assert_called_once()
+
+    def test_changed_scope_refuses_before_owner_launch(self):
+        p = self.revision()
+        p['studioEditScope'] = dict(selected=[1,2,3], radius=1, min=[0,1,2], max=[2,3,4])
+        self.assertFalse(self.launch())
+        self.s._start.assert_not_called()
+        run_prepared_generic.assert_not_called()
+        self.s.edit_scope = copy.deepcopy(p['studioEditScope'])
+        self.assertTrue(self.launch())
 
     def test_bad_revision_source(self):
         self.revision()
