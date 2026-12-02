@@ -97,6 +97,8 @@ def validate_prepared(prepared, *, prompt, model, bounds, out_dir, head,
             type(prepared.get(k)) is not type(v) or prepared[k] != v
             for k, v in expected.items()):
         raise ValueError('Generic preparation contract mismatch')
+    if any(type(value) is not int for value in prepared['effectiveBoundsLimit'].values()):
+        raise ValueError('Generic preparation XYZ must be integers')
     for key in ('requestSha256', 'resourceEvidenceSha256'):
         if not isinstance(prepared.get(key), str) or not SHA.fullmatch(prepared[key]):
             raise ValueError('Generic preparation SHA invalid: ' + key)
