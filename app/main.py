@@ -919,11 +919,11 @@ class Studio(tk.Tk):
                         variable=self.fast_revision_mode).pack(anchor='w', pady=(0, 8))
         ttk.Separator(advanced).pack(fill='x', pady=(1, 14))
         ttk.Label(advanced, text='地形・Minecraft Education', style='Section.TLabel').pack(anchor='w')
-        self.edu_btn = ttk.Button(advanced, text='Minecraft Educationに建てる',
+        self.edu_btn = ttk.Button(advanced, text='Minecraft Educationに作品を配置',
                                   command=self.start_education_build,
                                   style='Primary.TButton', state='disabled')
         self.edu_btn.pack(fill='x', pady=(8, 4))
-        ttk.Checkbutton(advanced, text='プレイヤーの近くに建築',
+        ttk.Checkbutton(advanced, text='プレイヤーの近くに配置',
                         variable=self.use_player_position).pack(anchor='w', pady=(0, 6))
         terrainbar = ttk.Frame(advanced)
         terrainbar.pack(fill='x', pady=(9, 6))
@@ -1716,13 +1716,13 @@ class Studio(tk.Tk):
         if self.busy or self._education_running or self.pending_revision is not None:
             return
         if not self.current_snapshot or not self.scene or not self.design:
-            messagebox.showwarning('建築を選択', 'まずSOURCEを3Dで確認し、承認・保存してください。')
+            messagebox.showwarning('保存済み作品を選択', 'まずSOURCEを3Dで確認し、承認・保存してください。')
             return
         try:
             origin = ((0, 64, 0) if self.use_player_position.get() else
                       parse_probe_coordinates(self.place_xyz.get().replace(',', ' ')))
         except StudioError as exc:
-            messagebox.showerror('建築位置', str(exc))
+            messagebox.showerror('配置位置', str(exc))
             return
         engine = self.manager.active_path
         design = copy.deepcopy(self.design)
