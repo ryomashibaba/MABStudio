@@ -271,8 +271,8 @@ def prompt_context(*, title='', draft=False, scope=None, can_revise=False, busy=
     if busy:
         return 'AI処理中・入力内容は保持されます'
     if not can_revise:
-        return '新規設計：日本語で建築を指示'
-    title = ' '.join(str(title or '建築').split())
+        return '新規作品：建築・地形・宇宙船・機械・生物・彫刻・複合世界を同列に日本語で指示'
+    title = ' '.join(str(title or '作品').split())
     if len(title) > 18:
         title = title[:17] + '…'
     target = ('未承認案：' if draft else '修正対象：') + title

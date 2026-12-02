@@ -57,6 +57,10 @@ def test_generic_work_review_uses_category_neutral_controls(studio, monkeypatch)
     generated = _design('潮だまりリーフ彫刻')
     scene = _scene(generated)
     monkeypatch.setattr(studio_main, 'run_bridge', lambda _, design: _scene(design))
+    hint = app._b143_prompt_context_label.cget('text')
+    for genre in ('建築', '地形', '宇宙船', '機械', '生物', '彫刻', '複合世界'):
+        assert genre in hint
+    assert app.sample_btn.cget('text') == 'AIなしで建築サンプルを見る'
     assert '作品のみ' in app.view_box.cget('values')
     assert '地形＋作品' in app.view_box.cget('values')
     head = app.history.head()

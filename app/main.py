@@ -608,7 +608,7 @@ class Studio(tk.Tk):
 
         ttk.Label(left, text='作品アシスタント', style='Section.TLabel').pack(anchor='w')
         self.prompt_context_label = ttk.Label(
-            left, text='日本語で建築・地形・宇宙船・生物など、自由に指示できます。',
+            left, text='建築・地形・宇宙船・機械・生物・彫刻・複合世界を、日本語で同じように自由に指示できます。',
             style='Muted.TLabel', wraplength=320)
         self.prompt_context_label.pack(anchor='w', pady=(2, 6))
         self.prompt_mode = tk.StringVar(value='new')
@@ -653,14 +653,14 @@ class Studio(tk.Tk):
             self._extra_creation.content, text='検証不合格のAI案を修正（1回）',
             command=lambda: self._run_extra_creation(self.repair_failed_generation))
         # Only visible when one real generated proposal failed SOURCE validation.
-        self.revise_btn = ttk.Button(self._creation_actions, text='この指示で今の建築を修正',
+        self.revise_btn = ttk.Button(self._creation_actions, text='この指示で今の作品を修正',
                                      command=self.revise_design, state='disabled')
         self.revise_btn.pack(fill='x', pady=(0, 3))
         self.extra_creation_btn = ttk.Button(self._creation_actions,
             text='SOURCE・保存案・その他の操作', command=self._open_extra_creation,
             style='Quiet.TButton')
         self.extra_creation_btn.pack(fill='x')
-        self.sample_btn = ttk.Button(self._extra_creation.content, text='AIなしでサンプルを見る',
+        self.sample_btn = ttk.Button(self._extra_creation.content, text='AIなしで建築サンプルを見る',
                                      command=lambda: self._run_extra_creation(self.show_sample), style='Quiet.TButton')
         self.sample_btn.pack(anchor='w')
         self.import_v11_btn = ttk.Button(
@@ -1261,12 +1261,6 @@ class Studio(tk.Tk):
                                       and not self._active_cancel_event.is_set() else 'disabled')
         self._refresh_buttons()
 
-    def _current_is_generic_work(self):
-        candidate = self.pending_revision
-        if self._is_generic_new_draft(candidate):
-            return True
-        return (self.current_snapshot or {}).get('authoringMode') == GENERIC_AUTHORING_MODE
-
     def _update_v11_version_label(self):
         if not hasattr(self, 'v11_version_state'):
             return
@@ -1441,8 +1435,7 @@ class Studio(tk.Tk):
             state='normal' if self.manager.active_path and not self.busy and (
                 (self.design and ready) or new_draft) else 'disabled',
             text=('この指示で未承認の作品案を修正' if new_draft else
-                  'この指示で今の作品を修正' if self._current_is_generic_work() else
-                  'この指示で今の建築を修正'))
+                  'この指示で今の作品を修正'))
         self.export_btn.configure(state='normal' if self.scene is not None and ready else 'disabled')
         can_undo_draft = (new_draft and not self.busy
                           and self.pending_revision.get('previousDraft') is not None
