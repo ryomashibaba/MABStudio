@@ -167,6 +167,8 @@ def _runtime_environment(environ):
 _HOLD_MESSAGES = {
     'GENERIC_PRIVATE_RUNTIME_BINDING_REQUIRED': '汎用実行用PRIVATE接続が設定されていません',
     'GENERIC_BOUNDED_PRIVATE_BINDING_REQUIRED': '汎用実行の資源検証用PRIVATE接続がありません',
+    'GENERIC_PRIVATE_APPROVAL_BINDING_REQUIRED': '汎用実行の既存PRIVATE承認検証関数がありません',
+    'EXISTING_PROJECT_MODEL_LOCK_BINDING_REQUIRED': '既存の共有モデルロック関数がありません',
     'BOUNDED_PRIVATE_BINDING_REQUIRED': '既存の承認・資源検証接続が不足しています',
     'BOUNDED_PRIVATE_EVIDENCE_HOLD': '資源検証の証拠が不足または不一致です',
     'GENERIC_INPUT_TOKEN_BOUND_INVALID': '入力トークン上限の検証に失敗しました',

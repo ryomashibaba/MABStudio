@@ -47,7 +47,7 @@ from app.education_build import (build_payload, run_education_build,
 from app.examples import example_library
 from app.revisions import (GENERIC_AUTHORING_MODE, RevisionStore, compare_scenes, diff_preview_scene,
                            describe_design_changes, normalize_edit_scope,
-                           assert_changes_within_scope)
+                           assert_changes_within_scope, assert_prepared_edit_scope)
 from app.terrain import inspect_mcworld, read_mcworld_terrain, create_overlay_scene
 from app.terrain_context import add_terrain_context
 from app.source_composition import compose_sources
@@ -2532,6 +2532,13 @@ class Studio(tk.Tk):
                 or self.terrain.get('archiveSha256') != prepared.get('studioTerrainArchiveSha256')):
             raise StudioError('地形付き要求の位置または読取ワールドが変わりました。元の地形と位置に戻してください。')
 
+    def _check_generic_scope(self, prepared):
+        if prepared.get('mode') == 'revision':
+            scope = self.edit_scope
+            if prepared.get('studioDraftRevision') and scope is None:
+                scope = (self.pending_revision or {}).get('editScope')
+            assert_prepared_edit_scope(prepared, scope)
+
     def execute_approved_generic(self, *, approved_environ, approved_request_sha):
         """UI-thread entry for an actual PRIVATE approval provider.
 
@@ -2579,6 +2586,7 @@ class Studio(tk.Tk):
                 original = None
             else:
                 raise StudioError('不明な汎用要求の種類')
+            self._check_generic_scope(current)
             out_dir = Path(current['outDir'])
             if out_dir.exists() or out_dir.is_symlink():
                 raise StudioError('実行済みまたは使用中の要求です。再実行しません')
@@ -2668,6 +2676,7 @@ class Studio(tk.Tk):
                 raise StudioError('現在準備した汎用修正の完了レシートだけを読み込めます')
             self._check_generic_terrain_context(prepared)
             self._check_generic_draft_base(candidate, engine_sha, prepared)
+            self._check_generic_scope(prepared)
             original = copy.deepcopy(candidate['design'])
             original_scene = copy.deepcopy(candidate['scene'])
             scope = normalize_edit_scope(copy.deepcopy(prepared.get('studioEditScope')))
@@ -2696,6 +2705,7 @@ class Studio(tk.Tk):
         def done(result):
             self._check_generic_terrain_context(prepared)
             self._check_generic_draft_base(candidate, engine_sha, prepared)
+            self._check_generic_scope(prepared)
             if (candidate['design'] != original or
                     getattr(self, '_generic_prepared_request', None) != prepared):
                 raise StudioError('受入中に修正元または要求が変わりました')
@@ -2744,8 +2754,9 @@ class Studio(tk.Tk):
         if prepared and Path(prepared['outDir']).resolve() == Path(directory).resolve():
             try:
                 self._check_generic_terrain_context(prepared)
+                self._check_generic_scope(prepared)
             except (StudioError, OSError, ValueError, TypeError) as exc:
-                messagebox.showwarning('地形付き要求', str(exc))
+                messagebox.showwarning('準備済み要求の保護', str(exc))
                 return False
             if prepared.get('studioDraftRevision'):
                 messagebox.showwarning('未承認案の保護', '準備した未承認の修正元を開いてから読み込んでください。')
@@ -2791,6 +2802,7 @@ class Studio(tk.Tk):
                 raise StudioError('B143が受入中に変わりました。汎用生成案は破棄しました')
             if binding:
                 self._check_generic_terrain_context(prepared)
+                self._check_generic_scope(prepared)
                 current = self.history.head()
                 if (getattr(self, '_generic_prepared_request', None) != prepared or
                         (current['revisionId'] if current else None) != prepared['studioExpectedHead'] or
@@ -3039,6 +3051,7 @@ class Studio(tk.Tk):
                 prepared['studioParentId'] = previous['revisionId']
                 prepared['studioEditScope'] = scope
             prepared['studioPrompt'] = prompt
+            self._check_generic_scope(prepared)
             self._generic_prepared_request = prepared
             self._refresh_buttons()
             cap = prepared['effectiveBoundsLimit']

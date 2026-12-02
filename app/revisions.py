@@ -102,6 +102,15 @@ def normalize_edit_scope(scope: dict | None) -> dict | None:
             'min': list(low), 'max': list(high)}
 
 
+def assert_prepared_edit_scope(prepared: dict, current_scope: dict | None) -> None:
+    """A prepared revision is valid only for its original 3D selection."""
+    if prepared.get('mode') != 'revision':
+        return
+    if ('studioEditScope' not in prepared or
+            normalize_edit_scope(prepared['studioEditScope']) != normalize_edit_scope(current_scope)):
+        raise StudioError('要求準備時から3D修正範囲が変わりました。元の範囲に戻すか、要求を準備し直してください。')
+
+
 def assert_changes_within_scope(old: dict, new: dict,
                                 scope: dict | None) -> dict:
     """Reject a draft if any B143 cell outside the selected cube changed."""

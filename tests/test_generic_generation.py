@@ -4,7 +4,9 @@ import tempfile
 import unittest
 
 from app.generic_generation import (normalize_xyz, build_args, validate_prepared,
-                                    MODEL, ENDPOINT)
+                                    MODEL, ENDPOINT, generic_hold_message)
+from app.revisions import assert_prepared_edit_scope
+from app.core import StudioError
 
 
 class GenericPreparationTests(unittest.TestCase):
@@ -74,6 +76,31 @@ class GenericPreparationTests(unittest.TestCase):
             check(receipt, None)
         with self.assertRaises(ValueError):
             check(receipt, dict(previousSourceSha256='bad'))
+
+
+    def test_prepared_revision_scope_cannot_change(self):
+        scope = dict(selected=[4,5,6], radius=1, min=[3,4,5], max=[5,6,7])
+        other = dict(selected=[5,5,6], radius=1, min=[4,4,5], max=[6,6,7])
+        prepared = dict(mode='revision', studioEditScope=scope)
+        assert_prepared_edit_scope(prepared, dict(scope))
+        for value in (None, other):
+            with self.assertRaises(StudioError):
+                assert_prepared_edit_scope(prepared, value)
+        assert_prepared_edit_scope(dict(mode='revision', studioEditScope=None), None)
+        with self.assertRaises(StudioError):
+            assert_prepared_edit_scope(dict(mode='revision', studioEditScope=None), scope)
+        with self.assertRaises(StudioError):
+            assert_prepared_edit_scope(dict(mode='revision'), None)
+        assert_prepared_edit_scope(dict(mode='creation'), scope)
+
+    def test_missing_private_approval_and_lock_are_explained(self):
+        for reason, message in (
+            ('GENERIC_PRIVATE_APPROVAL_BINDING_REQUIRED', '承認検証関数'),
+            ('EXISTING_PROJECT_MODEL_LOCK_BINDING_REQUIRED', '共有モデルロック関数'),
+        ):
+            text = generic_hold_message(dict(reason=reason, modelPostCount=0))
+            self.assertIn(message, text)
+            self.assertIn('報告POST数: 0', text)
 
 
 if __name__ == '__main__':
