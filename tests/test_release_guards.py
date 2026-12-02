@@ -28,7 +28,7 @@ def test_zip_commit_cannot_mismatch(tmp_path):
 
 @pytest.mark.parametrize('path', [
     'file:stream', 'con.txt', 'aux', 'com1.log', 'trailing. ',
-    'trailing.', 'nested/../escape.txt', 'nested\\inside.txt',
+    'trailing.', 'nested/../escape.txt', 'nested\\inside.txt', 'nul\x00suffix',
 ])
 def test_zip_refuses_windows_unsafe_names(tmp_path, path):
     with pytest.raises(core.StudioError):

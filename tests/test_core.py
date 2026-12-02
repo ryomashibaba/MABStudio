@@ -36,7 +36,12 @@ def make_archive(paths, sha="a"*40):
     mem = io.BytesIO()
     with zipfile.ZipFile(mem, 'w') as z:
         for path, body in paths.items():
-            z.writestr('MinecraftAIBuilder-'+sha+'/'+path, body)
+            name = 'MinecraftAIBuilder-'+sha+'/'+path
+            # ZipInfo's constructor normalizes Windows separators. Write the
+            # exact fixture name so invalid ZIPs remain invalid on every OS.
+            entry = zipfile.ZipInfo('fixture')
+            entry.filename = name
+            z.writestr(entry, body)
     return mem.getvalue()
 
 

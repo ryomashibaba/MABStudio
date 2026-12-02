@@ -419,6 +419,11 @@ def _safe_extract_zip(zbytes: bytes, target: Path, expected_commit: str | None =
         items = z.infolist()
         if len(items) > MAX_MEMBERS or sum(x.file_size for x in items) > MAX_UNPACK_BYTES:
             raise StudioError("アーカイブの展開容量またはファイル数が上限を超えています")
+        # ZipInfo.filename may normalize backslashes on Windows or truncate NUL.
+        # Reject the stored entry name before inspecting normalized paths.
+        for member in items:
+            if member.orig_filename != member.filename or "\\" in member.orig_filename or "\x00" in member.orig_filename:
+                raise StudioError("ZIPにWindows非互換パスがあります")
         files = [x for x in items if not x.is_dir()]
         if not files:
             raise StudioError("空のアーカイブです")

@@ -122,7 +122,11 @@ def mcworld_zip(tmp_path, files=None):
             'db/CURRENT':b'MANIFEST-000001\n', 'db/MANIFEST-000001':b'test'}
     source.update(files or {})
     with zipfile.ZipFile(path,'w',compression=zipfile.ZIP_DEFLATED) as z:
-        for filename, data in source.items(): z.writestr(filename,data)
+        for filename, data in source.items():
+            entry = zipfile.ZipInfo('fixture')
+            entry.filename = filename
+            entry.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(entry, data)
     return path
 
 
@@ -138,7 +142,7 @@ def test_mcworld_inspection_only_not_block_data(tmp_path):
 
 
 @pytest.mark.parametrize('unsafe', ['../escape', '/root/absolute', 'db/../../bad', 'db/CON.txt',
-                                      'db/file:alt', 'folder\\evil', 'db/trailing.'])
+                                      'db/file:alt', 'folder\\evil', 'db/trailing.', 'nul\x00suffix'])
 def test_mcworld_rejects_unsafe_paths(tmp_path,unsafe):
     path=mcworld_zip(tmp_path,{unsafe:b'bad'})
     with pytest.raises(core.StudioError): inspect_mcworld(path)

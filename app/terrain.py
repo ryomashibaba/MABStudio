@@ -40,7 +40,10 @@ def inspect_mcworld(filename: str | Path) -> dict:
                 raise StudioError('展開後のファイル容量が安全上限を超えています')
             files = {}
             for entry in entries:
-                name = entry.filename
+                # Inspect the stored name even when ZipInfo normalizes it.
+                if entry.orig_filename != entry.filename:
+                    raise StudioError('ワールドZIPに危険なパスがあります')
+                name = entry.orig_filename
                 if name.startswith('/') or name.startswith('\\') or '\\' in name or '\x00' in name:
                     raise StudioError('ワールドZIPに危険なパスがあります')
                 parts = name.rstrip('/').split('/')
