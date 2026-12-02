@@ -1,5 +1,5 @@
 """3D renderer exact exposed-face meshing tests, never construction data."""
-from app.preview import greedy_visible_mesh, VoxelPreview
+from app.preview import greedy_visible_mesh, VoxelPreview, _PreviewSlice, visible_section, scene_bounds
 
 
 def test_cube_exactly_three_face_quads_for_one_camera_quadrant():
@@ -57,8 +57,38 @@ def test_gui_can_show_large_solid_without_voxel_decimation():
         assert len(canvas.find_all())<=10
         assert canvas.mesh_mode is True
         assert len(canvas._mesh_cache)==1
+        cached = canvas._slice_cache
         canvas.angle+=.1
         canvas.draw()
         assert len(canvas._mesh_cache)==1  # drag reuses same quadrant mesh
+        assert canvas._slice_cache is cached
+        canvas.set_section('y', 10)
+        assert canvas._slice_cache is not cached
+        assert len(canvas._slice_cache.points) == side*side*11
+        cached = canvas._slice_cache
+        canvas.show(scene)
+        assert canvas._slice_cache is not cached
     finally:
         root.destroy()
+
+def test_slice_cache_reuses_exact_geometry_and_resamples_on_detail_change():
+    points = [[x,y,z,(x+y)%2,0] for x in range(8) for y in range(8) for z in range(8)]
+    scene = dict(primitives=points, priorityPositions=[[0,0,0]])
+    cached = _PreviewSlice(scene, 'y', 3, 'low')
+    assert cached.points == visible_section(points, 3)
+    assert cached.bounds == scene_bounds(cached.points)
+    first = cached.sampled_cells(30)
+    assert cached.sampled_cells(30) is first
+    assert first[1][0][:3] == [0,0,0]
+    larger = cached.sampled_cells(1000)
+    assert larger[0] is first[0]
+    assert larger[2] == 0
+    assert len(larger[1]) == len(first[1]) + first[2] or len(first[1]) < 30
+    assert len(points) == 512
+
+
+def test_slice_cache_empty_and_opposite_side():
+    points = [[0,y,0,0,0] for y in range(8)]
+    scene = dict(primitives=points)
+    assert _PreviewSlice(scene, 'y', -1, 'low').bounds is None
+    assert _PreviewSlice(scene, 'y', 4, 'high').points == points[4:]

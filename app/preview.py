@@ -229,6 +229,42 @@ def scene_bounds(points: list) -> dict:
             'minZ':min(p[2] for p in points), 'maxZ':max(p[2] for p in points)}
 
 
+class _PreviewSlice:
+    """One display-only geometry snapshot, reused across camera frames."""
+    def __init__(self, scene, axis, level, side):
+        self.points = visible_section(scene.get('primitives') or [], level, axis, side)
+        self.bounds = scene_bounds(self.points) if self.points else None
+        self._priority = scene.get('priorityPositions', [])
+        self._occupied = None
+        self._visible = None
+        self._limit = None
+        self._sample = None
+
+    def sampled_cells(self, limit):
+        if self._occupied is None:
+            self._occupied = {(p[0], p[1], p[2]) for p in self.points}
+            self._visible = [p for p in self.points if any(
+                (p[0]+dx, p[1]+dy, p[2]+dz) not in self._occupied
+                for dx,dy,dz in ((1,0,0),(-1,0,0),(0,1,0),(0,-1,0),(0,0,1),(0,0,-1)))]
+        if limit != self._limit:
+            visible = self._visible
+            skipped = max(0, len(visible)-limit)
+            if skipped:
+                priority = {tuple(p) for p in self._priority}
+                selected = [p for p in visible if tuple(p[:3]) in priority]
+                if len(selected) >= limit:
+                    visible = selected[:limit]
+                else:
+                    other = [p for p in visible if tuple(p[:3]) not in priority]
+                    quota = limit - len(selected)
+                    stride = math.ceil(len(other)/max(1, quota))
+                    visible = selected + other[::stride][:quota]
+            # Match the previous preview's skipped count and ordering exactly.
+            self._sample = (self._occupied, visible, skipped)
+            self._limit = limit
+        return self._sample
+
+
 class VoxelPreview(tk.Canvas):
     # Fixed, SOURCE-independent camera orientations. In this viewer +Z is front,
     # +X is right, and +Y is above; these labels describe SOURCE axes only.
@@ -261,6 +297,7 @@ class VoxelPreview(tk.Canvas):
         self.section_level = None
         self.section_side = 'low'
         self._mesh_cache = {}
+        self._slice_cache = None
         self.on_scene_changed = None
         self.bind('<Configure>', lambda e: self.draw())
         self.bind('<ButtonPress-1>', self._start_left_drag)
@@ -371,6 +408,7 @@ class VoxelPreview(tk.Canvas):
         self.section_axis, self.section_level, self.section_side = axis, level, side
         self.cut_level = level if axis == 'y' else None
         self._mesh_cache.clear()
+        self._slice_cache = None
         self.draw()
         if callable(self.on_scene_changed):
             self.on_scene_changed()
@@ -395,6 +433,7 @@ class VoxelPreview(tk.Canvas):
     def show(self, scene, *, preserve_camera: bool = False):
         self.scene = scene
         self._mesh_cache.clear()
+        self._slice_cache = None
         # Keep the same inspection angle/zoom when comparing an AI draft with
         # its approved parent. Opening a different building still auto-fits.
         if not preserve_camera:
@@ -405,7 +444,7 @@ class VoxelPreview(tk.Canvas):
             self.on_scene_changed()
 
     def _draw_mesh(self, points, w, h, palette):
-        proj=projected_camera(scene_bounds(points), w, h,
+        proj=projected_camera(self._slice_cache.bounds, w, h,
                               self.angle, self.elevation, self.zoom,
                               self.pan_x, self.pan_y)
         ca, sa = math.cos(self.angle), math.sin(self.angle)
@@ -444,8 +483,10 @@ class VoxelPreview(tk.Canvas):
         self.create_text(w//2,h//2,fill='#526174',text='生成した建築のプレビューがここに表示されます' if not self.scene else '描画中...')
         if not self.scene:
             return
-        pts = visible_section(self.scene.get('primitives') or [], self.section_level,
-                              self.section_axis, self.section_side)
+        if self._slice_cache is None:
+            self._slice_cache = _PreviewSlice(self.scene, self.section_axis,
+                                             self.section_level, self.section_side)
+        pts = self._slice_cache.points
         palette = self.scene.get('previewPalette', PALETTE)
         if not pts:
             self.delete('all')
@@ -457,25 +498,9 @@ class VoxelPreview(tk.Canvas):
         if self.mesh_mode:
             self._draw_mesh(pts,w,h,palette)
             return
-        # Occupancy is solely for 3D visibility; construction decisions remain MAB-owned.
-        occupied = {(p[0],p[1],p[2]) for p in pts}
-        bypos = {(p[0],p[1],p[2]):p[3] for p in pts}
-        visible = [p for p in pts if any((p[0]+dx,p[1]+dy,p[2]+dz) not in occupied
-                   for dx,dy,dz in ((1,0,0),(-1,0,0),(0,1,0),(0,-1,0),(0,0,1),(0,0,-1)))]
-        limit = self.detail_limit
-        skipped = max(0,len(visible)-limit)
-        # Decimated preview is explicit, never claimed to show all voxels.
-        if skipped:
-            priority = {tuple(p) for p in self.scene.get('priorityPositions', [])}
-            selected = [p for p in visible if tuple(p[:3]) in priority]
-            if len(selected) >= limit:
-                visible = selected[:limit]
-            else:
-                other = [p for p in visible if tuple(p[:3]) not in priority]
-                quota = limit - len(selected)
-                stride = math.ceil(len(other)/max(1, quota))
-                visible = selected + other[::stride][:quota]
-        proj=projected_camera(scene_bounds(pts), w, h,
+        # Camera changes do not change the occupied or sampled SOURCE cells.
+        occupied, visible, skipped = self._slice_cache.sampled_cells(self.detail_limit)
+        proj=projected_camera(self._slice_cache.bounds, w, h,
                               self.angle, self.elevation, self.zoom,
                               self.pan_x, self.pan_y)
         ca, sa = math.cos(self.angle), math.sin(self.angle)
