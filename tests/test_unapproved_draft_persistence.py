@@ -87,6 +87,26 @@ def test_gui_saves_and_reopens_as_unapproved_without_history_write(studio, monke
     assert sorted(p.name for p in (app.manager.root / 'projects' / 'revisions').glob('*.json')) == revisions_before
 
 
+def test_unapproved_filename_fallback_is_generic_when_source_id_is_missing(studio, monkeypatch):
+    if os.name != 'nt' and not os.getenv('DISPLAY'):
+        pytest.skip('GUI test needs DISPLAY (use xvfb-run -a on Linux)')
+    app, _ = studio
+    monkeypatch.setattr(studio_main.messagebox, 'showinfo', lambda *a, **k: None)
+    design = copy.deepcopy(example_library())
+    design.pop('id', None)
+    scene = _scene(design)
+    monkeypatch.setattr(studio_main, 'run_bridge', lambda _, d: _scene(d))
+    head = app.history.head()
+    app._hold_generated_candidate(design, scene, 'V11_EXTERNAL_SOURCE', '',
+                                  head['revisionId'])
+    app.export_draft_source()
+    _complete(app)
+    paths = list((app.manager.root / 'unapproved-drafts').glob('*.json'))
+    assert len(paths) == 1
+    assert paths[0].name.startswith('work-')
+    assert paths[0].name.endswith('-unapproved.json')
+
+
 def test_unapproved_revision_round_trip_keeps_diff_and_base_head(studio, monkeypatch):
     app, _ = studio
     monkeypatch.setattr(studio_main.messagebox, 'showinfo', lambda *a, **k: None)
