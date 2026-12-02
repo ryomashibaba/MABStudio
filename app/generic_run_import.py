@@ -52,6 +52,23 @@ def _same_json(left, right):
     return type(left) is type(right) and left == right
 
 
+def read_generic_json_object(raw):
+    def pairs(items):
+        value = {}
+        for key, item in items:
+            if key in value:
+                raise ValueError('Duplicate JSON key: ' + key)
+            value[key] = item
+        return value
+    def constant(value):
+        raise ValueError('Invalid JSON constant: ' + value)
+    value = json.loads(raw.decode('utf-8'), object_pairs_hook=pairs,
+                       parse_constant=constant)
+    if not isinstance(value, dict):
+        raise ValueError('Expected generic JSON object')
+    return value
+
+
 def read_generic_run(directory, *, load_design, compile_design,
                      expected_prompt=None, expected_model=None,
                      expected_request_sha=None, bounds_limit=None,
@@ -71,22 +88,6 @@ def read_generic_run(directory, *, load_design, compile_design,
             raise ValueError('Invalid generic file size: ' + name)
         return raw
 
-    def obj(raw):
-        def pairs(items):
-            value = {}
-            for key, item in items:
-                if key in value:
-                    raise ValueError('Duplicate JSON key: ' + key)
-                value[key] = item
-            return value
-        def constant(value):
-            raise ValueError('Invalid JSON constant: ' + value)
-        value = json.loads(raw.decode('utf-8'), object_pairs_hook=pairs,
-                           parse_constant=constant)
-        if not isinstance(value, dict):
-            raise ValueError('Expected generic JSON object')
-        return value
-
     def sha(raw):
         return hashlib.sha256(raw).hexdigest()
 
@@ -102,15 +103,15 @@ def read_generic_run(directory, *, load_design, compile_design,
               'REQUEST_ORIGINAL.txt': 40_000, 'MODEL_RESPONSE_ORIGINAL.txt': 300_000,
               'B143_SOURCE_REVIEW_ONLY.json': 1024 * 1024}
     files = {name: read(name, limit) for name, limit in limits.items()}
-    receipt = obj(files[RECEIPT_NAME])
-    report = obj(files['RUN_REPORT.json'])
+    receipt = read_generic_json_object(files[RECEIPT_NAME])
+    report = read_generic_json_object(files['RUN_REPORT.json'])
     revision = receipt.get('mode') == 'generic-revision'
     previous_scene = None
     if revision:
         require(expected_previous_design is not None, 'Generic revision requires active original')
         limits['PREVIOUS_SOURCE.json'] = 1024 * 1024
         files['PREVIOUS_SOURCE.json'] = read('PREVIOUS_SOURCE.json', limits['PREVIOUS_SOURCE.json'])
-        original_design = obj(files['PREVIOUS_SOURCE.json'])
+        original_design = read_generic_json_object(files['PREVIOUS_SOURCE.json'])
         require(_same_json(original_design, expected_previous_design), 'Generic revision original mismatch')
         previous_scene = compile_design(original_design)
         for key, scene_key in [('previousSourceSha256', 'sourceSha256'),
@@ -156,8 +157,8 @@ def read_generic_run(directory, *, load_design, compile_design,
     require(isinstance(head, str) and HEAD.fullmatch(head) and
             (expected_head is None or head == expected_head),
             'Generic engine HEAD mismatch')
-    original = obj(files['MODEL_RESPONSE_ORIGINAL.txt'])
-    source = obj(files['B143_SOURCE_REVIEW_ONLY.json'])
+    original = read_generic_json_object(files['MODEL_RESPONSE_ORIGINAL.txt'])
+    source = read_generic_json_object(files['B143_SOURCE_REVIEW_ONLY.json'])
     require(set(original) == {'design', 'explanation', 'assumptions'} and
             isinstance(original['design'], dict) and _same_json(original['design'], source),
             'Generic original/source mismatch')

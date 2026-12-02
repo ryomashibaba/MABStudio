@@ -81,6 +81,7 @@ class Studio(tk.Tk):
         # Includes both revisions and newly generated designs. B143 PASS is
         # not approval: the user must see the 3D building before committing.
         self.pending_revision = None  # in-memory DRAFT; NEVER a committed history state
+        self._generic_prepared_request = None
         self.edit_scope = None  # visual voxel cube selected in the native preview
         # SOURCE-rejected AI output is held only in memory for explicit one-shot
         # repair. Never save or preview it as an approved B143 model.
@@ -1409,6 +1410,7 @@ class Studio(tk.Tk):
             self._poll_after = self.after(120,self._poll)
 
     def _invalidate_scene(self):
+        self._generic_prepared_request = None
         self.failed_generation = None
         self.edit_scope = None
         self.scene = None
@@ -1477,8 +1479,9 @@ class Studio(tk.Tk):
         self.export_draft_btn.configure(state='normal' if not self.busy and self.pending_revision
                                         and self.manager.active_path else 'disabled')
         self.compare_draft_btn.configure(state='normal' if not self.busy and self.pending_revision else 'disabled')
-        self.generic_note_btn.configure(state='normal' if not self.busy
-            and 'genericReview' in (self.pending_revision or {}) else 'disabled')
+        if hasattr(self, 'generic_note_btn'):
+            self.generic_note_btn.configure(state='normal' if not self.busy
+                and 'genericReview' in (self.pending_revision or {}) else 'disabled')
         scope_editable = not self.busy and not self._revision_scope_locked()
         self.edit_scope_btn.configure(state='normal' if scope_editable and self.preview.scene else 'disabled')
         self.clear_edit_scope_btn.configure(state='normal' if scope_editable and self.edit_scope is not None else 'disabled')
@@ -2683,7 +2686,7 @@ class Studio(tk.Tk):
 
     def accept_prepared_generic(self):
         """Import the current request's settled receipt; never launch inference."""
-        if self.busy:
+        if self.busy or self._closed:
             return False
         prepared = getattr(self, '_generic_prepared_request', None)
         if not prepared or self.manager.active_sha != V11_ENGINE_SHA or self.manager.active_path is None:
@@ -3114,6 +3117,9 @@ class Studio(tk.Tk):
                 '成果予定フォルダ: ' + prepared['outDir'] + '\n'
                 '要求SHA: ' + prepared['requestSha256'] +
                 ('\n修正元SOURCE: ' + prepared['studioPreviousSourcePath'] if revision else ''), parent=self)
+        # Starting a replacement retires the old prepared request even if
+        # the new preparation fails. Its on-disk results are not deleted.
+        self._generic_prepared_request = None
         self._start('汎用要求を準備中（推論なし）', work, done)
 
     def generate(self):
@@ -3733,6 +3739,7 @@ class Studio(tk.Tk):
         candidate = self.pending_revision
         was_new = candidate.get('kind') == 'new'
         self._remove_candidate_draft_files(candidate)
+        self._generic_prepared_request = None
         self.pending_revision = None
         self.edit_scope = None
         self._update_edit_scope_label()

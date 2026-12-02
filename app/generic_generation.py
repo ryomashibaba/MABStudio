@@ -14,6 +14,7 @@ import subprocess
 import uuid
 
 from app.v11_studio_generation import private_run_parent
+from app.generic_run_import import read_generic_json_object
 
 MAX_BOUNDS = dict(width=128, height=96, depth=128)
 MODEL = 'qwen3:14b'
@@ -227,7 +228,7 @@ def prepare_generic(*, node_exe, prompt, model, bounds, environ=None,
                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     lines = [line for line in result.stdout.splitlines() if line.strip()]
     try:
-        prepared = json.loads(lines[-1]) if lines else None
+        prepared = read_generic_json_object(lines[-1].encode('utf-8')) if lines else None
     except (ValueError, TypeError):
         prepared = None
     if result.returncode or not isinstance(prepared, dict):
@@ -297,9 +298,7 @@ def run_prepared_generic(*, node_exe, prepared, prompt, approved_environ,
     lines = [line for line in result.stdout.splitlines() if line.strip()]
     if not lines:
         raise ValueError('Generic owner returned no receipt; do not retry')
-    receipt = json.loads(lines[-1])
-    if not isinstance(receipt, dict):
-        raise ValueError('Generic owner receipt invalid; do not retry')
+    receipt = read_generic_json_object(lines[-1].encode('utf-8'))
     if result.returncode or receipt.get('status') != 'SOURCE_READY_REVIEW_ONLY':
         # Return the actual HOLD receipt. Never infer that cleanup succeeded.
         return receipt, None
@@ -311,10 +310,15 @@ def run_prepared_generic(*, node_exe, prepared, prompt, approved_environ,
                     loadedModelObserved=True, unloadConfirmed=True,
                     ownedServiceStopConfirmed=True, monitorStopConfirmed=True,
                     projectLockReleased=True, worldContacts=0, worldWrites=0,
-                    constructionApproved=False, executionAllowed=False)
+                    constructionApproved=False, executionAllowed=False,
+                    artStatus='NOT_REVIEWED', BuildPlan={'operations': []},
+                    gates=['BLOCKED'] * 9)
     if identity:
         expected.update(identity)
-    if any(type(receipt.get(k)) is not type(v) or receipt[k] != v for k,v in expected.items()):
+    if (any(type(receipt.get(k)) is not type(v) or receipt[k] != v for k,v in expected.items())
+            or receipt.get('reason') is not None
+            or (identity is None and any(k in receipt for k in
+                ('previousSourceSha256', 'previousGeometrySha256')))):
         raise ValueError('Generic owner settled receipt mismatch; do not retry')
     receipt_file = out_dir / 'BOUNDED_OWNED_RESULT.json'
     if (Path(receipt.get('runPath', '')).resolve() != out_dir.resolve() or
@@ -322,7 +326,13 @@ def run_prepared_generic(*, node_exe, prepared, prompt, approved_environ,
         raise ValueError('Generic owner persisted receipt missing; do not retry')
     with receipt_file.open('rb') as stream:
         raw = stream.read(300001)
-    if len(raw) > 300000 or json.loads(raw) != receipt:
+    if len(raw) > 300000:
+        raise ValueError('Generic owner persisted receipt mismatch; do not retry')
+    persisted = read_generic_json_object(raw)
+    # Python's dict equality aliases 1, 1.0 and True. Compare canonical
+    # serialized JSON instead; key order and indentation are immaterial here.
+    if json.dumps(persisted, sort_keys=True, allow_nan=False) != json.dumps(
+            receipt, sort_keys=True, allow_nan=False):
         raise ValueError('Generic owner persisted receipt mismatch; do not retry')
     # Caller still uses read_generic_run for full original/SOURCE/B143 checks.
     return receipt, out_dir

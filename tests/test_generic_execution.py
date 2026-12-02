@@ -52,7 +52,8 @@ class GenericExecutionTests(unittest.TestCase):
                     ownedServiceStopConfirmed=True,monitorStopConfirmed=True,
                     projectLockReleased=True,worldContacts=0,worldWrites=0,
                     constructionApproved=False,executionAllowed=False,
-                    runPath=str(self.out))
+                    artStatus='NOT_REVIEWED', BuildPlan={'operations': []},
+                    gates=['BLOCKED']*9, reason=None, runPath=str(self.out))
 
     def test_exact_dispatch_once(self):
         receipt=self.receipt()
@@ -94,6 +95,39 @@ class GenericExecutionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'previous SOURCE changed'):
                 self.launch()
             call.assert_not_called()
+
+    def test_ready_receipt_must_also_keep_all_review_only_gates(self):
+        for field, value in [('artStatus','ADOPTED'), ('BuildPlan',{'operations':[{}]}),
+                             ('gates',['BLOCKED']*8), ('reason','unexpected'),
+                             ('previousSourceSha256','c'*64)]:
+            with self.subTest(field=field):
+                receipt = dict(self.receipt(), **{field:value})
+                with patch('app.generic_generation.subprocess.run',
+                           return_value=SimpleNamespace(returncode=0,stdout=json.dumps(receipt))) as call:
+                    with self.assertRaisesRegex(ValueError,'settled receipt mismatch'):
+                        self.launch()
+                    call.assert_called_once()
+
+    def test_persisted_receipt_rejects_numeric_boolean_aliases_and_duplicate_keys(self):
+        receipt = self.receipt()
+        bad = [json.dumps(dict(receipt, modelPostCount=True)),
+               json.dumps(dict(receipt, modelPostCount=1.0)),
+               json.dumps(receipt).replace('"modelPostCount": 1',
+                    '"modelPostCount": 0, "modelPostCount": 1')]
+        for raw in bad:
+            with self.subTest(raw=raw[:40]):
+                def run(*a, **k):
+                    self.out.mkdir()
+                    (self.out/'BOUNDED_OWNED_RESULT.json').write_text(raw, encoding='utf-8')
+                    return SimpleNamespace(returncode=0,stdout=json.dumps(receipt))
+                with patch('app.generic_generation.subprocess.run',side_effect=run) as call:
+                    try:
+                        with self.assertRaises(ValueError):
+                            self.launch()
+                        call.assert_called_once()
+                    finally:
+                        (self.out/'BOUNDED_OWNED_RESULT.json').unlink(missing_ok=True)
+                        self.out.rmdir()
 
     def test_false_success_without_persisted_receipt(self):
         with patch('app.generic_generation.subprocess.run',
