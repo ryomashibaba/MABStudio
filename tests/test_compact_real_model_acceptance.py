@@ -26,6 +26,9 @@ def test_first_design_compact_transport_does_not_change_real_b143_contract(monke
         prompt = posted[0]['messages'][0]['content']
         assert '建築、地形、宇宙船、機械、生物、彫刻、複合世界を同等に扱います' in prompt
         assert '建築以外の要求を建築へ置き換えません' in prompt
+        assert '地形を求められた場合' in prompt
+        assert '宇宙船を求められた場合' in prompt
+        assert '複合世界を求められた場合' in prompt
         assert '4階建てなら4つの階' in prompt
         assert '窓・帯・床をまとめすぎて特徴を消さない' in prompt
         assert '同種の部品を1個ずつ書き並べない' in prompt

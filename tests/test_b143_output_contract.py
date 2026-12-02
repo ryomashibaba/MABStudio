@@ -84,6 +84,12 @@ def test_initial_prompt_treats_genres_equally_and_conditions_building_guidance()
     assert '建築以外の要求を建築へ置き換えません' in core.COMMON_SYSTEM_PROMPT
     assert '依頼された形を優先' in guidance
     assert '形に関係しない装飾や機能を付け足さない' in guidance
+    assert '地形を求められた場合' in guidance
+    assert '宇宙船を求められた場合' in guidance
+    assert '機械を求められた場合' in guidance
+    assert '生物を求められた場合' in guidance
+    assert '彫刻を求められた場合' in guidance
+    assert '複合世界を求められた場合' in guidance
     assert '入口のcutを実際の外壁と交差' in guidance
     assert '外部から入口までの床・段差をつなぐ' in guidance
     assert '床と階段で上下階を接続' in guidance
