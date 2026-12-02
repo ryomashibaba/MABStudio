@@ -560,15 +560,20 @@ class Studio(tk.Tk):
             setattr(self, '_workspace_sash_initialized', True)))
         left.columnconfigure(0, weight=1)
 
-        # Packing the action bar FIRST reserves space at the bottom of the
-        # fixed-width left panel, even with larger Windows text scaling.
-        # The prompt is the only vertically flexible part of the panel.
-        # Without this the Text widget's requested height pushed the actual
-        # generate button beyond the frame (reported on Windows 11).
+        # Reserve only the primary workflow at the bottom. Secondary and
+        # model controls use on-demand overlays, not the prompt's height.
         self._creation_actions = ttk.Frame(left, style='Panel.TFrame')
         self._creation_actions.pack(side='bottom', fill='x')
+        self._extra_creation = ttk.Frame(self, style='Panel.TFrame', padding=12,
+                                         relief='solid', borderwidth=1)
+        ttk.Label(self._extra_creation, text='作品の補助操作',
+                  style='Section.TLabel').pack(anchor='w', pady=(0, 6))
+        ttk.Button(self._extra_creation, text='閉じる',
+                   command=self._extra_creation.place_forget,
+                   style='Quiet.TButton').pack(side='bottom', fill='x', pady=(6, 0))
 
-        self._model_controls = ttk.Frame(left, style='Panel.TFrame')
+        self._model_controls = ttk.Frame(self, style='Panel.TFrame', padding=12,
+                                         relief='solid', borderwidth=1)
         ttk.Label(self._model_controls, text='AIモデル', style='Section.TLabel').pack(anchor='w')
         ttk.Label(self._model_controls, text='使用するモデルを選択',
                   style='Muted.TLabel').pack(anchor='w', pady=(2, 6))
@@ -595,6 +600,9 @@ class Studio(tk.Tk):
                                      command=self.unload_selected_model,
                                      style='Quiet.TButton')
         self.unload_btn.pack(anchor='w', pady=(0, 6))
+        ttk.Button(self._model_controls, text='閉じる',
+                   command=self._toggle_model_controls,
+                   style='Quiet.TButton').pack(fill='x')
         self._model_expanded = False
         self._model_toggle = ttk.Button(left, text='AIモデル・接続  ▾',
                                         command=self._toggle_model_controls,
@@ -620,16 +628,16 @@ class Studio(tk.Tk):
                               padx=12, pady=12, insertbackground=c['ink'],
                               highlightbackground=c['line'], highlightcolor=c['accent'],
                               highlightthickness=1, undo=True)
-        self.prompt.pack(fill='x', expand=False, pady=(0, 6))
+        self.prompt.pack(fill='both', expand=True, pady=(0, 6))
         self.generic_prepare_btn = ttk.Button(self._creation_actions,
             text='新しい作品を準備（XYZ指定）', command=self.prepare_generic_design,
             style='Primary.TButton')
         self.generic_prepare_btn.pack(fill='x', pady=(0, 3))
-        self.generate_btn = ttk.Button(self._creation_actions, text='建築専用の新規設計（従来版）',
-                                       command=self.generate)
+        self.generate_btn = ttk.Button(self._extra_creation, text='建築専用の新規設計（従来版）',
+                                       command=lambda: self._run_extra_creation(self.generate))
         self.generate_btn.pack(fill='x', pady=(0, 3))
         self.generic_terrain_enabled = tk.BooleanVar(value=False)
-        self.generic_terrain_box = ttk.Checkbutton(self._creation_actions,
+        self.generic_terrain_box = ttk.Checkbutton(self._extra_creation,
             text='読取済み地形を汎用AIに渡す（任意）',
             variable=self.generic_terrain_enabled)
         self.generic_terrain_box.pack(anchor='w', pady=(0, 3))
@@ -637,34 +645,38 @@ class Studio(tk.Tk):
             text='準備した汎用結果を読み込む', command=self.accept_prepared_generic,
             state='disabled')
         self.generic_accept_btn.pack(fill='x', pady=(0, 3))
-        self._creation_note = ttk.Label(self._creation_actions,
+        self._creation_note = ttk.Label(self._extra_creation,
                   text='汎用作品は要求を準備し、承認接続後に1回実行します。準備だけでは推論しません。従来の建築専用経路も利用できます。',
                   style='Muted.TLabel', wraplength=320)
         self._creation_note.pack(anchor='w', pady=(0, 5))
         self.repair_generation_btn = ttk.Button(
-            self._creation_actions, text='検証不合格のAI案を修正（1回）',
-            command=self.repair_failed_generation)
+            self._extra_creation, text='検証不合格のAI案を修正（1回）',
+            command=lambda: self._run_extra_creation(self.repair_failed_generation))
         # Only visible when one real generated proposal failed SOURCE validation.
         self.revise_btn = ttk.Button(self._creation_actions, text='この指示で今の建築を修正',
                                      command=self.revise_design, state='disabled')
-        self.revise_btn.pack(fill='x', pady=(0, 6))
-        self.sample_btn = ttk.Button(self._creation_actions, text='AIなしでサンプルを見る',
-                                     command=self.show_sample, style='Quiet.TButton')
+        self.revise_btn.pack(fill='x', pady=(0, 3))
+        self.extra_creation_btn = ttk.Button(self._creation_actions,
+            text='SOURCE・保存案・その他の操作', command=self._open_extra_creation,
+            style='Quiet.TButton')
+        self.extra_creation_btn.pack(fill='x')
+        self.sample_btn = ttk.Button(self._extra_creation, text='AIなしでサンプルを見る',
+                                     command=lambda: self._run_extra_creation(self.show_sample), style='Quiet.TButton')
         self.sample_btn.pack(anchor='w')
         self.import_v11_btn = ttk.Button(
-            self._creation_actions, text='SOURCEを開く',
-            command=self.import_external_v11_source, style='Quiet.TButton')
+            self._extra_creation, text='SOURCEを開く',
+            command=lambda: self._run_extra_creation(self.import_external_v11_source), style='Quiet.TButton')
         self.import_v11_btn.pack(fill='x', pady=(3, 0))
-        self.compose_btn = ttk.Button(self._creation_actions, text='別のSOURCE作品を合成',
-            command=self.compose_source, style='Quiet.TButton', state='disabled')
+        self.compose_btn = ttk.Button(self._extra_creation, text='別のSOURCE作品を合成',
+            command=lambda: self._run_extra_creation(self.compose_source), style='Quiet.TButton', state='disabled')
         self.compose_btn.pack(fill='x', pady=(3, 0))
         self.open_draft_btn = ttk.Button(
-            self._creation_actions, text='保存した未承認案を開く',
-            command=self.open_saved_unapproved_draft, style='Quiet.TButton')
+            self._extra_creation, text='保存した未承認案を開く',
+            command=lambda: self._run_extra_creation(self.open_saved_unapproved_draft), style='Quiet.TButton')
         self.open_draft_btn.pack(fill='x', pady=(3, 0))
         self.v11_ready_btn = ttk.Button(
-            self._creation_actions, text='V11の新しい建築案を確認',
-            command=self.import_latest_v11_source, style='Quiet.TButton')
+            self._extra_creation, text='V11の新しい建築案を確認',
+            command=lambda: self._run_extra_creation(self.import_latest_v11_source), style='Quiet.TButton')
         # Only appears when a producer has published a compatible SOURCE;
         # it is never accepted as a saved project without a separate click.
         # Keyboard alternative when Windows display scaling limits visible space.
@@ -941,12 +953,26 @@ class Studio(tk.Tk):
             self.generic_prepare_btn.invoke()
         return 'break'
 
+    def _run_extra_creation(self, action):
+        self._extra_creation.place_forget()
+        return action()
+
+    def _open_extra_creation(self):
+        if self._model_expanded:
+            self._toggle_model_controls()
+        self._advanced.place_forget()
+        self._extra_creation.place(relx=0.5, rely=0.5, anchor='center', width=420)
+        self._extra_creation.lift()
+
     def _toggle_model_controls(self):
         if self._model_expanded:
-            self._model_controls.pack_forget()
+            self._model_controls.place_forget()
             self._model_toggle.configure(text='AIモデル・接続  ▾')
         else:
-            self._model_controls.pack(fill='x', before=self._model_toggle)
+            self._extra_creation.place_forget()
+            self._advanced.place_forget()
+            self._model_controls.place(relx=0.5, rely=0.5, anchor='center', width=420)
+            self._model_controls.lift()
             self._model_toggle.configure(text='AIモデル・接続  ▴')
         self._model_expanded = not self._model_expanded
 
@@ -979,6 +1005,9 @@ class Studio(tk.Tk):
             self._section_hint.pack(side='left')
 
     def _open_advanced(self):
+        self._extra_creation.place_forget()
+        if self._model_expanded:
+            self._toggle_model_controls()
         self._advanced.place(relx=0.5, rely=0.5, anchor='center',
                              relwidth=0.72, relheight=0.92)
         self._advanced.lift()
@@ -1367,7 +1396,7 @@ class Studio(tk.Tk):
                       and self.manager.active_path is not None)
         if can_repair:
             if not self.repair_generation_btn.winfo_manager():
-                self.repair_generation_btn.pack(fill='x', pady=(0, 6), before=self.revise_btn)
+                self.repair_generation_btn.pack(fill='x', pady=(0, 6), before=self.sample_btn)
             self.repair_generation_btn.configure(state='normal')
         elif self.repair_generation_btn.winfo_manager():
             self.repair_generation_btn.pack_forget()

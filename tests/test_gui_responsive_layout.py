@@ -81,12 +81,29 @@ def test_creation_buttons_stay_inside_panel_on_high_dpi(tmp_path, monkeypatch,
         left = app._creation_actions.master
         top = left.winfo_rooty()
         bottom = top + left.winfo_height()
-        for widget in (app.generate_btn, app.revise_btn, app.sample_btn, app.import_v11_btn):
+        for widget in (app.generic_prepare_btn, app.revise_btn,
+                       app.generic_accept_btn, app.extra_creation_btn):
             assert widget.winfo_ismapped()
             assert top <= widget.winfo_rooty()
             assert widget.winfo_rooty() + widget.winfo_height() <= bottom
         assert app.prompt.winfo_height() >= 65
-        assert app.prompt.winfo_rooty() + app.prompt.winfo_height() <= app.generate_btn.winfo_rooty()
+        assert app.prompt.winfo_rooty() + app.prompt.winfo_height() <= app.generic_prepare_btn.winfo_rooty()
+        # Secondary actions remain accessible without reserving prompt space.
+        assert not app.generate_btn.winfo_ismapped()
+        app.extra_creation_btn.invoke()
+        app.update()
+        for widget in (app.generate_btn, app.sample_btn, app.import_v11_btn,
+                       app.open_draft_btn, app.compose_btn, app.generic_terrain_box):
+            assert widget.winfo_ismapped()
+            assert widget.winfo_rooty() + widget.winfo_height() <= app.winfo_rooty() + height
+        app._extra_creation.place_forget()
+        app._model_toggle.invoke()
+        app.update()
+        assert app.unload_btn.winfo_ismapped()
+        assert app.prompt.winfo_height() >= 65
+        app._model_toggle.invoke()
+        app.update()
+        assert not app.unload_btn.winfo_ismapped()
     finally:
         app.destroy()
 
@@ -107,14 +124,20 @@ def test_ctrl_enter_submits_once_without_changing_source(tmp_path, monkeypatch):
     try:
         app.update()
         calls = []
-        app.generate_btn.configure(command=lambda: calls.append('generate'))
+        app.generic_prepare_btn.configure(command=lambda: calls.append('prepare'), state='normal')
+        app.generate_btn.configure(command=lambda: calls.append('legacy'), state='normal')
+        app.revise_btn.configure(command=lambda: calls.append('revise'), state='normal')
         app.prompt.focus_force()
         app.prompt.event_generate('<Control-Return>')
         app.update()
-        assert calls == ['generate']
-        app.generate_btn.state(['disabled'])
+        assert calls == ['prepare']
+        app.generic_prepare_btn.state(['disabled'])
         app.prompt.event_generate('<Control-Return>')
         app.update()
-        assert calls == ['generate']
+        assert calls == ['prepare']
+        app.prompt_mode.set('revise')
+        app.prompt.event_generate('<Control-Return>')
+        app.update()
+        assert calls == ['prepare', 'revise']
     finally:
         app.destroy()
