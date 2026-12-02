@@ -104,7 +104,7 @@ def test_ai_draft_never_commits_until_explicit_approval(studio):
     assert app.history.head()['parentId']==initial['revisionId']
     assert app.history.head()['design']['title']=='approved draft candidate'
     assert app.history.head()['worldWrites']==0
-    assert app.view_mode.get()=='建築のみ'
+    assert app.view_mode.get()=='作品のみ'
     assert app.preview.scene['geometrySha256']==app.scene['geometrySha256']
     assert 'disabled' in app.approve_draft_btn.state()
 
@@ -117,7 +117,7 @@ def test_reject_discards_candidate_without_touching_history(studio):
     app.reject_revision()
     assert app.pending_revision is None
     assert app.history.head()['revisionId']==start
-    assert app.view_mode.get()=='建築のみ'
+    assert app.view_mode.get()=='作品のみ'
     assert 'disabled' not in app.revise_btn.state()
 
 
@@ -276,7 +276,7 @@ def test_draft_before_after_preserves_camera_and_section(studio):
     assert app.pending_revision is not None
     revised = app.pending_revision['scene']
     assert app.view_mode.get() == '修正案（未承認）'
-    assert app.compare_draft_btn.cget('text') == '元の建築を見る'
+    assert app.compare_draft_btn.cget('text') == '元の作品を見る'
     app.preview.zoom = 2.25
     app.preview.pan_x = 31.5
     app.preview.pan_y = -14.0
@@ -288,7 +288,7 @@ def test_draft_before_after_preserves_camera_and_section(studio):
                 app.preview.angle, app.preview.section_level)
 
     app.compare_draft_btn.invoke()
-    assert app.view_mode.get() == '建築のみ'
+    assert app.view_mode.get() == '作品のみ'
     assert app.preview.scene['geometrySha256'] == original['geometrySha256']
     assert app.compare_draft_btn.cget('text') == '修正案を見る'
     assert (app.preview.zoom, app.preview.pan_x, app.preview.pan_y,
@@ -296,7 +296,7 @@ def test_draft_before_after_preserves_camera_and_section(studio):
 
     app.compare_draft_btn.invoke()
     assert app.preview.scene['geometrySha256'] == revised['geometrySha256']
-    assert app.compare_draft_btn.cget('text') == '元の建築を見る'
+    assert app.compare_draft_btn.cget('text') == '元の作品を見る'
     assert (app.preview.zoom, app.preview.pan_x, app.preview.pan_y,
             app.preview.angle, app.preview.section_level) == baseline
 

@@ -48,8 +48,32 @@ def test_initial_new_generation_requires_approval_and_keeps_existing_output(stud
     assert app.history.head()['design']['title']==generated['title']
     assert app.history.head()['worldWrites']==0
     assert app.history.head()['parentId'] is None
-    assert app.view_mode.get()=='建築のみ'
+    assert app.view_mode.get()=='作品のみ'
     assert (app.manager.root/'outputs'/'latest-design.json').read_bytes()!=output
+
+
+def test_generic_work_review_uses_category_neutral_controls(studio, monkeypatch):
+    app, _ = studio
+    generated = _design('潮だまりリーフ彫刻')
+    scene = _scene(generated)
+    monkeypatch.setattr(studio_main, 'run_bridge', lambda _, design: _scene(design))
+    assert '作品のみ' in app.view_box.cget('values')
+    assert '地形＋作品' in app.view_box.cget('values')
+    head = app.history.head()
+    app._hold_generated_candidate(generated, scene, 'GENERIC_OWNED_REVIEW',
+                                  'qwen3:14b', head['revisionId'])
+    assert app.revise_btn.cget('text') == 'この指示で未承認の作品案を修正'
+    app.view_mode.set('変更差分')
+    app.approve_revision()
+    assert app.view_mode.get() == '修正案（未承認）'
+    assert '承認する作品を3Dに表示' in app.status.get()
+    assert app.history.head()['revisionId'] == head['revisionId']
+    app.approve_revision()
+    _complete(app)
+    assert app.history.head()['authoringMode'] == 'generic-owned-review'
+    assert app.status.get().startswith('新しい作品を承認・保存しました。')
+    assert app.revise_btn.cget('text') == 'この指示で今の作品を修正'
+    assert '建築' not in app.status.get()
 
 
 def test_reject_new_draft_preserves_approved_building_and_output(studio, monkeypatch):
@@ -218,7 +242,7 @@ def test_new_draft_comparison_never_displays_unrelated_approved_building(studio,
     install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate(); _complete(app)
     assert old != new['title']
-    for mode in ('変更差分', '地形＋建築'):
+    for mode in ('変更差分', '地形＋作品'):
         app.view_mode.set(mode)
         app._refresh_view()
         assert app.preview.scene['title'] == new['title']
@@ -234,7 +258,7 @@ def test_approval_switches_back_to_actual_candidate_before_history_write(studio,
     install_owned_generation_double(app, monkeypatch, lambda: studio_main.ask_llm())
     app.generate(); _complete(app)
     app.compare_draft_btn.invoke()
-    assert app.view_mode.get() == '建築のみ'
+    assert app.view_mode.get() == '作品のみ'
     app.approve_draft_btn.invoke()
     assert app.history.head()['revisionId'] == old_head
     assert app.pending_revision is not None

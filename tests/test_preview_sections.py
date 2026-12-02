@@ -71,7 +71,7 @@ def test_gui_section_changes_only_rendering_and_preserves_project(studio):
     app._section_changed()
     assert app.preview.cut_level==3
     assert len(visible_section(app.preview.scene['primitives'],app.preview.cut_level))==4*3*4
-    app.view_mode.set('建築のみ')
+    app.view_mode.set('作品のみ')
     app._refresh_view()
     assert app.preview.cut_level==3
     app.section_enabled.set(False)

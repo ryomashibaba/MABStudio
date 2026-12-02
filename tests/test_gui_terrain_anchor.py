@@ -20,7 +20,7 @@ def test_editing_anchor_immediately_hides_stale_terrain(tmp_path,monkeypatch):
                     'bounds':{'minX':0,'maxX':0,'minY':0,'maxY':0,'minZ':0,'maxZ':0}}
         root.terrain={'schema':'mab-studio-terrain-snapshot-v1','center':[0,64,0]}
         root.terrain_report={'previous':'stale'}
-        root.view_mode.set('地形＋建築')
+        root.view_mode.set('地形＋作品')
         root.preview.show({'primitives':[[88,88,88,0,0]],
                            'bounds':{'minX':88,'maxX':88,'minY':88,'maxY':88,'minZ':88,'maxZ':88}})
         root.place_xyz.set('1 64 1')

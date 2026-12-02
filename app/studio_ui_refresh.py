@@ -163,7 +163,7 @@ def cell_inspector_text(info):
 
 def _bound_source_scene(studio):
     mode = studio.view_mode.get()
-    if mode == '建築のみ':
+    if mode == '作品のみ':
         expected = studio.scene
     elif mode == '修正案（未承認）' and studio.pending_revision is not None:
         expected = studio.pending_revision.get('scene')

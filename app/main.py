@@ -102,7 +102,7 @@ class Studio(tk.Tk):
         self.terrain = None
         self.terrain_archive = None
         self.terrain_report = None
-        self.view_mode = tk.StringVar(value='建築のみ')
+        self.view_mode = tk.StringVar(value='作品のみ')
         self.detail_mode = tk.StringVar(value='なめらか（全体）')
         self.section_enabled = tk.BooleanVar(value=False)
         self.section_level = tk.IntVar(value=0)
@@ -402,8 +402,8 @@ class Studio(tk.Tk):
         if not isinstance(self.preview, NativeVoxelPreview):
             return
         enabled = not self.preview.edit_pick_mode
-        if self.view_mode.get() == '変更差分' or self.view_mode.get() == '地形＋建築':
-            self.view_mode.set('修正案（未承認）' if self.pending_revision else '建築のみ')
+        if self.view_mode.get() == '変更差分' or self.view_mode.get() == '地形＋作品':
+            self.view_mode.set('修正案（未承認）' if self.pending_revision else '作品のみ')
             self._refresh_view(preserve_camera=True)
         self.preview.set_edit_pick_mode(enabled)
         self.edit_scope_btn.configure(text='3Dで対象をクリック…' if enabled else '3Dで修正範囲を選ぶ')
@@ -538,7 +538,7 @@ class Studio(tk.Tk):
         ttk.Label(title, text='MAB Studio', style='PageTitle.TLabel').pack(anchor='w')
         tk.Label(title, text='ローカルAI設計 · SOURCEを確認してから保存',
                  font=('Yu Gothic UI', 9), fg=c['muted'], bg=c['bg']).pack(anchor='w')
-        ttk.Button(header, text='保存した建築', command=self.browse_saved_designs,
+        ttk.Button(header, text='保存した作品', command=self.browse_saved_designs,
                    style='Quiet.TButton').pack(side='right', padx=(7, 0))
         ttk.Button(header, text='詳細設定・接続診断', command=self._open_advanced,
                    style='Quiet.TButton').pack(side='right')
@@ -706,7 +706,7 @@ class Studio(tk.Tk):
         tools = ttk.Frame(right, style='Panel.TFrame')
         tools.pack(fill='x', pady=(0, 9))
         self.view_box = ttk.Combobox(tools, textvariable=self.view_mode, state='readonly',
-                                     width=17, values=('建築のみ', '修正案（未承認）', '変更差分', '地形＋建築'))
+                                     width=17, values=('作品のみ', '修正案（未承認）', '変更差分', '地形＋作品'))
         self.view_box.pack(side='left', padx=(0, 7))
         self.view_box.bind('<<ComboboxSelected>>', lambda _: self._refresh_view(preserve_camera=True))
         detail_box = ttk.Combobox(tools, textvariable=self.detail_mode, state='readonly',
@@ -766,7 +766,7 @@ class Studio(tk.Tk):
         self.reject_draft_btn = ttk.Button(self.reviewbar, text='却下',
                                            command=self.reject_revision, state='disabled')
         self.reject_draft_btn.grid(row=0, column=2, sticky='w')
-        self.compare_draft_btn = ttk.Button(self.reviewbar, text='元の建築を見る',
+        self.compare_draft_btn = ttk.Button(self.reviewbar, text='元の作品を見る',
                                             command=self.toggle_draft_comparison,
                                             style='Quiet.TButton', state='disabled', width=12)
         self.compare_draft_btn.grid(row=1, column=0, sticky='w', pady=(6, 0))
@@ -930,8 +930,8 @@ class Studio(tk.Tk):
         ttk.Label(terrainbar, text='予定位置 XYZ').pack(side='left')
         self.anchor_entry = ttk.Entry(terrainbar, textvariable=self.place_xyz, width=18)
         self.anchor_entry.pack(side='left', padx=(8, 10))
-        self.anchor_entry.bind('<FocusOut>', lambda _: self._refresh_view() if self.view_mode.get()=='地形＋建築' else None)
-        self.anchor_entry.bind('<Return>', lambda _: self._refresh_view() if self.view_mode.get()=='地形＋建築' else None)
+        self.anchor_entry.bind('<FocusOut>', lambda _: self._refresh_view() if self.view_mode.get()=='地形＋作品' else None)
+        self.anchor_entry.bind('<Return>', lambda _: self._refresh_view() if self.view_mode.get()=='地形＋作品' else None)
         self.import_terrain_btn = ttk.Button(terrainbar, text='.mcworldを読み取る', command=self.import_terrain)
         self.import_terrain_btn.pack(side='left')
         ttk.Button(terrainbar, text='B134結果を読み込む',
@@ -1072,7 +1072,7 @@ class Studio(tk.Tk):
                 self.delta = None
                 self.pending_revision = None
                 self._sync_preview_outputs(self.design, self.scene)
-                self.view_mode.set('建築のみ')
+                self.view_mode.set('作品のみ')
                 self._refresh_view()
                 self._refresh_buttons()
                 self.export_btn.configure(state='normal')
@@ -1261,6 +1261,12 @@ class Studio(tk.Tk):
                                       and not self._active_cancel_event.is_set() else 'disabled')
         self._refresh_buttons()
 
+    def _current_is_generic_work(self):
+        candidate = self.pending_revision
+        if self._is_generic_new_draft(candidate):
+            return True
+        return (self.current_snapshot or {}).get('authoringMode') == GENERIC_AUTHORING_MODE
+
     def _update_v11_version_label(self):
         if not hasattr(self, 'v11_version_state'):
             return
@@ -1434,7 +1440,9 @@ class Studio(tk.Tk):
         self.revise_btn.configure(
             state='normal' if self.manager.active_path and not self.busy and (
                 (self.design and ready) or new_draft) else 'disabled',
-            text='この指示で未承認の生成案を修正' if new_draft else 'この指示で今の建築を修正')
+            text=('この指示で未承認の作品案を修正' if new_draft else
+                  'この指示で今の作品を修正' if self._current_is_generic_work() else
+                  'この指示で今の建築を修正'))
         self.export_btn.configure(state='normal' if self.scene is not None and ready else 'disabled')
         can_undo_draft = (new_draft and not self.busy
                           and self.pending_revision.get('previousDraft') is not None
@@ -1545,7 +1553,7 @@ class Studio(tk.Tk):
     def _on_anchor_changed(self, *_):
         # Editing the anchor must immediately retire the old overlay. Otherwise
         # users could mistake an old position's terrain for the newly typed XYZ.
-        if self._closed or self.terrain is None or self.view_mode.get()!='地形＋建築':
+        if self._closed or self.terrain is None or self.view_mode.get()!='地形＋作品':
             return
         self.terrain_report = None
         self.preview.show(self.scene)
@@ -1627,7 +1635,7 @@ class Studio(tk.Tk):
         if self.pending_revision is None or self.busy:
             return
         if self.view_mode.get() == '修正案（未承認）':
-            self.view_mode.set('建築のみ')
+            self.view_mode.set('作品のみ')
         else:
             self.view_mode.set('修正案（未承認）')
         self._refresh_view(preserve_camera=True)
@@ -1658,13 +1666,13 @@ class Studio(tk.Tk):
                 # approved building here looks like the NEW candidate and can
                 # lead to approving an unseen design.
                 self._show_view_scene(active_scene, preserve_camera=preserve_camera)
-                self.status.set('新規生成案には比較元がありません。未承認の新しい建築を表示しています。')
+                self.status.set('新規生成案には比較元がありません。未承認の作品を表示しています。')
             elif active_delta is None or not any(active_delta['counts'][p] for p in ('added','removed','replaced')):
                 self._show_view_scene(active_scene, preserve_camera=preserve_camera)
                 self.status.set('変更差分がありません。通常モデルを表示します。')
             else:
                 self._show_view_scene(diff_preview_scene(active_delta, active_scene), preserve_camera=preserve_camera)
-        elif mode == '地形＋建築':
+        elif mode == '地形＋作品':
             if self.terrain is None:
                 # For new drafts, do not fall back to an unrelated previously
                 # approved building when terrain has not yet been imported.
@@ -1691,8 +1699,8 @@ class Studio(tk.Tk):
         self._sync_section_controls()
         if self.pending_revision is not None:
             self.compare_draft_btn.configure(
-                text='修正案を見る' if mode == '建築のみ' else
-                     ('修正前の案を見る' if previous_draft else '元の建築を見る'))
+                text='修正案を見る' if mode == '作品のみ' else
+                     ('修正前の案を見る' if previous_draft else '元の作品を見る'))
 
     def _start_education_server(self):
         if not FORMAL_ART_ADOPTION_VERIFIED:
@@ -1848,7 +1856,7 @@ class Studio(tk.Tk):
         def done(result):
             metadata, terrain, issue = result
             self.terrain_archive, self.terrain = metadata, terrain
-            self.view_mode.set('地形＋建築')
+            self.view_mode.set('地形＋作品')
             if terrain is None:
                 self.status.set('ZIP検査成功: ' + metadata['worldName'] + '。地形は未読取: ' + str(issue))
                 messagebox.showwarning('地形ブロックは未読取',
@@ -2336,7 +2344,7 @@ class Studio(tk.Tk):
         candidate = self.pending_revision
         base = candidate['design'] if candidate is not None else self.design
         scene = candidate['scene'] if candidate is not None else self.scene
-        mode = '修正案（未承認）' if candidate is not None else '建築のみ'
+        mode = '修正案（未承認）' if candidate is not None else '作品のみ'
         if self.view_mode.get() != mode or self.preview.scene is not scene:
             messagebox.showinfo('細部編集', '実際に編集する作品の通常3D表示で修正範囲を選択してください。', parent=self)
             return
@@ -3266,7 +3274,7 @@ class Studio(tk.Tk):
         # an unrelated old building's tiny/offscreen camera scale.
         self._refresh_view()
         self._refresh_buttons()
-        self.caption.set(f'{scene.get("title", "新しい建築")} | '
+        self.caption.set(f'{scene.get("title", "新しい作品")} | '
                          f'{scene["stats"]["voxels"]:,}セル | B143 SOURCE合格 | '
                          '未承認・未保存。3Dと動線を確認し、修正または承認・破棄してください。')
         self.status.set('AI生成案を3Dに表示しました。承認するまで保存履歴とSOURCE出力は変更されません。'
@@ -3406,7 +3414,7 @@ class Studio(tk.Tk):
         self._update_edit_scope_label()
         self._refresh_view()
         self._refresh_buttons()
-        self.caption.set(f'{scene.get("title", "建築")} | {scene["stats"]["voxels"]:,}セル'
+        self.caption.set(f'{scene.get("title", "作品")} | {scene["stats"]["voxels"]:,}セル'
                          f' | SOURCE検証成功 | {qualifier} | ' +
                          ('Education施工機能有効' if FORMAL_ART_ADOPTION_VERIFIED else '正式ART採用前は施工不可'))
         self.export_btn.configure(state='normal')
@@ -3427,7 +3435,7 @@ class Studio(tk.Tk):
                 self._revise_unapproved_generation()
             return
         if not self.scene or not self.design or self.current_snapshot is None:
-            messagebox.showwarning('修正元なし','まず建築設計を作成してください。')
+            messagebox.showwarning('修正元なし','まず作品を作成してください。')
             return
         if self._generic_saved_revision_unavailable():
             return
@@ -3694,7 +3702,7 @@ class Studio(tk.Tk):
         if self.view_mode.get() != '修正案（未承認）':
             self.view_mode.set('修正案（未承認）')
             self._refresh_view(preserve_camera=True)
-            self.status.set('承認する建築案を3Dに表示しました。確認してからもう一度「承認」を押してください。')
+            self.status.set('承認する作品を3Dに表示しました。確認してからもう一度「承認」を押してください。')
             return
         engine = self.manager.active_path
         if candidate.get('kind') == 'new':
@@ -3716,10 +3724,10 @@ class Studio(tk.Tk):
                                      expected_head_id=candidate['expectedHead'])
                 self._remove_candidate_draft_files(candidate)
                 self.pending_revision = None
-                self.view_mode.set('建築のみ')
+                self.view_mode.set('作品のみ')
                 self._refresh_view()
                 self._refresh_buttons()
-                self.status.set('新しい建築を承認・保存しました。Minecraftワールドは未変更です。')
+                self.status.set('新しい作品を承認・保存しました。Minecraftワールドは未変更です。')
             self._start('新規生成案を承認前にSOURCE再検証（ワールド未接続）', work, done)
             return
         if (engine is None or self.manager.active_sha != candidate['engineSha']
@@ -3750,7 +3758,7 @@ class Studio(tk.Tk):
             self._refresh_buttons()
             # After approval show the actual saved building, not abstract
             # comparison colors. '変更差分' remains an optional view.
-            self.view_mode.set('建築のみ')
+            self.view_mode.set('作品のみ')
             self._refresh_view()
             self.status.set('承認済み：設計履歴だけ更新しました。Minecraftワールドは未変更です。')
         self._start('承認前のSOURCE真正再検証（ワールド書き込みなし）',work,done)
@@ -3767,10 +3775,10 @@ class Studio(tk.Tk):
         self._update_edit_scope_label()
         if isinstance(self.preview, NativeVoxelPreview):
             self.preview.set_edit_scope(None)
-        self.view_mode.set('建築のみ')
+        self.view_mode.set('作品のみ')
         self._refresh_view()
         self._update_engine_label()
-        self.caption.set('AI生成案を破棄しました。保存済み建築と履歴は維持しています。' if was_new else
+        self.caption.set('AI生成案を破棄しました。保存済み作品と履歴は維持しています。' if was_new else
                          'AI修正案を却下しました。承認済みの元設計と履歴を維持しています。')
         self.status.set('未承認案を破棄しました。Minecraftワールドは未変更です。')
 
@@ -3798,7 +3806,7 @@ class Studio(tk.Tk):
             self.scene=data['scene']
             self._sync_preview_outputs(self.design, self.scene)
             self.delta=None
-            self.view_mode.set('建築のみ')
+            self.view_mode.set('作品のみ')
             self._refresh_view()
             self._refresh_buttons()
             self.caption.set('過去の設計を新しい履歴として復元しました（ワールドは変更されていません）')
@@ -3904,7 +3912,7 @@ class Studio(tk.Tk):
             self.terrain=None
             self.terrain_report=None
             self.pending_revision=None
-            self.view_mode.set('建築のみ')
+            self.view_mode.set('作品のみ')
             self._refresh_view()
             self._refresh_buttons()
             self.export_btn.configure(state='normal')
